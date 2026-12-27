@@ -1,0 +1,17 @@
+--- a/compositor/GenericCompositionPlanner.cpp
++++ b/compositor/GenericCompositionPlanner.cpp
+@@ -146,6 +146,14 @@
+ 
+ bool GenericCompositionPlanner::IsClientLayer(const ICompositorDisplay* display,
+                                               const HwcLayer* layer) {
++  // P5110: omapdrm offers rotation on every plane, but its atomic check only
++  // accepts it for TILER buffers, which we never have. Such a layer would make
++  // the test commit fail and send ALL layers to the GPU (portrait video).
++  const auto& transform = layer->GetLayerData().pi.transform;
++  if (transform.rotate90 || transform.hflip || transform.vflip) {
++    return true;
++  }
++
+   return !HardwareSupportsLayerType(layer->GetSfType()) ||
+          !layer->IsLayerUsableAsDevice() || display->CtmByGpu() ||
+          (layer->GetLayerData().pi.RequireScalingOrPhasing() &&

@@ -1,0 +1,13 @@
+diff --git a/AndroidManifest.xml b/AndroidManifest.xml
+index e45bc1b..aa3c616 100644
+--- a/AndroidManifest.xml
++++ b/AndroidManifest.xml
+@@ -4263,7 +4263,7 @@
+                 <data android:scheme="package" />
+             </intent-filter>
+             <meta-data android:name="com.android.settings.FRAGMENT_CLASS"
+-                       android:value="com.android.settings.applications.specialaccess.turnscreenon.TurnScreenOnDetails"/>
++                       android:value="com.android.settings.applications.appinfo.TurnScreenOnDetails"/>
+         </activity>
+ 
+         <activity

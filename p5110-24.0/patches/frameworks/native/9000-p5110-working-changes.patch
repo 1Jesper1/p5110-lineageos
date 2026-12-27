@@ -1,0 +1,47 @@
+diff --git a/services/surfaceflinger/LayerFE.cpp b/services/surfaceflinger/LayerFE.cpp
+index 32c3f38..10706c3 100644
+--- a/services/surfaceflinger/LayerFE.cpp
++++ b/services/surfaceflinger/LayerFE.cpp
+@@ -163,9 +163,15 @@ std::optional<compositionengine::LayerFE::LayerSettings> LayerFE::prepareClientC
+     if (targetSettings.treat170mAsSrgb &&
+         (layerSettings.sourceDataspace & HAL_DATASPACE_TRANSFER_MASK) ==
+                 HAL_DATASPACE_TRANSFER_SMPTE_170M) {
++        // BT.601 primaries would still cost a gamut matrix between two power functions per pixel; on an old GPU
++        // that halves the video frame rate, and the colors differ hardly visibly (P5110).
++        auto standard = layerSettings.sourceDataspace & HAL_DATASPACE_STANDARD_MASK;
++        if (standard == HAL_DATASPACE_STANDARD_BT601_625 ||
++            standard == HAL_DATASPACE_STANDARD_BT601_525) {
++            standard = HAL_DATASPACE_STANDARD_BT709;
++        }
+         layerSettings.sourceDataspace = static_cast<ui::Dataspace>(
+-                (layerSettings.sourceDataspace & HAL_DATASPACE_STANDARD_MASK) |
+-                (layerSettings.sourceDataspace & HAL_DATASPACE_RANGE_MASK) |
++                standard | (layerSettings.sourceDataspace & HAL_DATASPACE_RANGE_MASK) |
+                 HAL_DATASPACE_TRANSFER_SRGB);
+     }
+ 
+diff --git a/services/surfaceflinger/main_surfaceflinger.cpp b/services/surfaceflinger/main_surfaceflinger.cpp
+index 0c649c5..a63ad89 100644
+--- a/services/surfaceflinger/main_surfaceflinger.cpp
++++ b/services/surfaceflinger/main_surfaceflinger.cpp
+@@ -29,6 +29,7 @@
+ #include <binder/ProcessState.h>
+ #include <common/FlagManager.h>
+ #include <errno.h>
++#include <malloc.h>
+ #include <hidl/LegacySupport.h>
+ #include <processgroup/sched_policy.h>
+ #include "SurfaceFlinger.h"
+@@ -81,6 +82,12 @@ static void startDisplayService() {
+ int main() {
+     signal(SIGPIPE, SIG_IGN);
+ 
++    // Composition allocates and frees page-sized buffers on every frame.
++    // With the native default decay time of 0, each free() goes back to
++    // the kernel at once and the next malloc() maps and zeroes a fresh
++    // page. Keep freed memory for a second, as apps do.
++    mallopt(M_DECAY_TIME, 1);
++
+     hardware::configureRpcThreadpool(1 /* maxThreads */,
+             false /* callerWillJoin */);
+ 

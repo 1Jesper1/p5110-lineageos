@@ -1,0 +1,33 @@
+From f8bfe40fcff2f30bb4f7a1654ac08df4f1fa3a68 Mon Sep 17 00:00:00 2001
+From: lt02-port <lt02-port@localhost>
+Date: Sat, 12 Dec 2026 23:14:38 +0100
+Subject: [PATCH 2/2] Aperture: allow video when no fixed frame rate matches
+ (15 fps front camera, lt02wifi)
+
+Change-Id: I39f902714ea0e09d4e57e39e065bacd7c59cb464
+---
+ app/src/main/java/org/lineageos/aperture/CameraActivity.kt | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/app/src/main/java/org/lineageos/aperture/CameraActivity.kt b/app/src/main/java/org/lineageos/aperture/CameraActivity.kt
+index 5d3c6fa..324eac9 100644
+--- a/app/src/main/java/org/lineageos/aperture/CameraActivity.kt
++++ b/app/src/main/java/org/lineageos/aperture/CameraActivity.kt
+@@ -1561,10 +1561,13 @@ open class CameraActivity : AppCompatActivity(R.layout.activity_camera) {
+                     cameraConfiguration.videoQuality
+                 ] ?: error("Video quality not supported by the camera")
+ 
++                // A camera may have no fixed range matching FrameRate (e.g. only 15 fps):
++                // the list is then empty and the frame rate is left to the camera (null)
+                 require(
+                     videoQualityInfo.supportedFrameRates.contains(
+                         cameraConfiguration.videoFrameRate
+-                    )
++                    ) || (videoQualityInfo.supportedFrameRates.isEmpty() &&
++                            cameraConfiguration.videoFrameRate == null)
+                 ) {
+                     "Video frame rate not supported with the requested video quality"
+                 }
+-- 
+2.25.1
+

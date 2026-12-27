@@ -1,0 +1,66 @@
+#!/sbin/sh
+# P5110 (Galaxy Tab 2 10.1) ROM installer, plain shell: TWRP 3.4.0 has a 3.0 kernel and Android 6 tools, so the
+# Android 17 updater program is not used. Checks everything first, writes /system, then the boot image, reads both back.
+# /data: this ROM needs the F2FS layout in the zip (tested with TWRP 3.4.0; other F2FS layouts crash it). Already there = files are kept,
+# anything else = formatted at the very end, after a warning and a pause.
+OUT=/proc/self/fd/$2; ZIP=$3
+BY=${P5110_TEST_BY:-/dev/block/platform/omap/omap_hsmmc.1/by-name}; CMD=${P5110_TEST_CMDLINE:-/proc/cmdline}
+say() { echo "ui_print $1" >> "$OUT"; echo "ui_print" >> "$OUT"; }
+die() { say "ERROR: $1"; say "$2"; exit 1; }
+size() { blockdev --getsize64 "$1" 2>/dev/null || stat -Lc %s "$1"; }
+sum() { sha256sum | cut -c1-64; }
+val() { echo "$INFO" | grep "^$1=" | cut -d= -f2; }
+SAFE="Nothing was changed."
+
+INFO=$(unzip -p "$ZIP" install.info) || die "cannot read the zip" "$SAFE"
+say "$(val name)"
+# 10-inch bootloaders pass lcd_panel_id 0 or 1, the 7-inch P31xx a higher number. Unknown = refuse.
+id=$(tr ' ' '\n' < "$CMD" | grep '^lcd_panel_id=' | head -n 1 | cut -d= -f2)
+case "$id" in 0|1) ;; *) die "this is not a 10-inch Galaxy Tab 2 (panel id: ${id:-none})" "$SAFE";; esac
+grep -q 'androidboot.carrier=wifi-only' "$CMD" || die "this ROM is only for the Wi-Fi model GT-P5110" "$SAFE"
+[ "$(size $BY/FACTORYFS)" = "$(val system_part)" ] && [ "$(size $BY/KERNEL)" = "$(val boot_part)" ] || die "unexpected partition sizes" "$SAFE"
+D=$BY/DATAFS; TMP=${P5110_TEST_TMP:-/tmp}
+[ "$(size $D)" = "$(val data_part)" ] || die "the data partition has another size; this beta supports the 16 GB model only" "$SAFE"
+ONLY=$(val only) # only=data: the small zip that just formats /data
+KEEP=; [ "$(dd if="$D" bs=1 skip=1024 count=124 2>/dev/null | sum)" = "$(val data_id)" ] && KEEP=1
+if [ -z "$KEEP" ] && [ "$ONLY" != data ]; then case "$(readlink -f "$ZIP")" in /data/*|/sdcard/*|/storage/emulated/*) die "/data must be formatted, but the zip is on it. First install the small format zip, then copy this zip again" "$SAFE";; esac; fi
+
+[ "$ONLY" = data ] && [ "$KEEP" ] && { say "/data already has the right format, nothing to do. $SAFE"; exit 0; }
+[ "$ONLY" ] || say "Checking the zip (about a minute)..."
+[ "$ONLY" ] || [ "$(unzip -p "$ZIP" boot.img | sum)" = "$(val boot_sha)" ] || die "boot image is damaged, copy the zip again" "$SAFE"
+[ "$ONLY" ] || [ "$(unzip -p "$ZIP" system.img | sum)" = "$(val system_sha)" ] || die "system image is damaged, copy the zip again" "$SAFE"
+free() { # device: unmount it everywhere, also mounts on top of each other
+  for i in 1 2 3; do for m in $(awk -v a="$(readlink -f "$1")" -v b="$1" '$1==a || $1==b {print $2}' /proc/mounts); do umount "$m" 2>/dev/null; done; done
+  ! awk -v a="$(readlink -f "$1")" -v b="$1" '$1==a || $1==b {f=1} END {exit !f}' /proc/mounts; }
+if [ "$KEEP" ]; then say "/data already has the right format: your apps and files are kept."
+else
+  unzip -p "$ZIP" f2fs.map > $TMP/f2fs.map; unzip -p "$ZIP" f2fs.bin > $TMP/f2fs.bin
+  [ "$(sum < $TMP/f2fs.bin)" = "$(val data_sha)" ] && [ -s $TMP/f2fs.map ] || die "the data layout is damaged, copy the zip again" "$SAFE"
+  say "WARNING: /data will be formatted (F2FS)."; say "ALL apps, accounts, photos and files in internal storage will be ERASED."
+  say "To stop: hold the power button NOW. Going on in ${P5110_TEST_WAIT:-20} seconds..."; sleep ${P5110_TEST_WAIT:-20}
+  free "$D" || die "cannot unmount /data, restart TWRP and try again" "$SAFE"
+fi
+dev=$(readlink -f $BY/FACTORYFS)
+for m in $(awk -v a="$dev" -v b="$BY/FACTORYFS" '$1==a || $1==b {print $2}' /proc/mounts); do umount "$m" || die "cannot unmount $m, restart TWRP and try again" "$SAFE"; done
+
+put() { # file partition size sha
+  unzip -p "$ZIP" "$1" | dd of="$BY/$2" bs=1048576 conv=notrunc 2>/dev/null; sync
+  echo 3 > /proc/sys/vm/drop_caches 2>/dev/null
+  [ "$(head -c "$3" "$BY/$2" | sum)" = "$4" ]
+}
+AGAIN="Do not restart. Install the zip again, or restore your backup."
+[ "$ONLY" ] || say "Writing the system..."
+[ "$ONLY" ] || put system.img FACTORYFS "$(val system_size)" "$(val system_sha)" || die "the system was not written correctly" "$AGAIN"
+[ "$ONLY" ] || say "Writing the boot image..."
+[ "$ONLY" ] || put boot.img KERNEL "$(val boot_size)" "$(val boot_sha)" || die "the boot image was not written correctly" "$AGAIN"
+if [ -z "$KEEP" ]; then
+  say "Formatting /data as F2FS..."
+  free "$D" || die "cannot unmount /data" "$AGAIN"
+  o=0; while read s n; do dd if=$TMP/f2fs.bin of="$D" bs=4096 skip=$o seek=$s count=$n conv=notrunc 2>/dev/null || die "formatting /data failed" "$AGAIN"; o=$((o+n)); done < $TMP/f2fs.map
+  sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null
+  [ "$(while read s n; do dd if="$D" bs=4096 skip=$s count=$n 2>/dev/null; done < $TMP/f2fs.map | sum)" = "$(val data_sha)" ] || die "/data was not formatted correctly" "$AGAIN"
+  rm -f $TMP/f2fs.bin $TMP/f2fs.map
+fi
+if [ "$ONLY" ]; then say "Done. Restart TWRP (Reboot > Recovery), copy the ROM zip to internal storage and install it."; else say "Done, everything verified. You can restart now."; fi
+say "Do NOT use Wipe > Format Data in TWRP: that makes a format this ROM cannot use."
+exit 0

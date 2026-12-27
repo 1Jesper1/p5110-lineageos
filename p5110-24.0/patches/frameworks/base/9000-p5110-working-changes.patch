@@ -1,0 +1,302 @@
+diff --git a/cmds/bootanimation/BootAnimation.cpp b/cmds/bootanimation/BootAnimation.cpp
+index 31b87d852..f898f51ee 100644
+--- a/cmds/bootanimation/BootAnimation.cpp
++++ b/cmds/bootanimation/BootAnimation.cpp
+@@ -27,6 +27,8 @@
+ #include <sys/inotify.h>
+ #include <sys/poll.h>
+ #include <sys/stat.h>
++#include <string.h>
++#include <unistd.h>
+ #include <sys/types.h>
+ #include <math.h>
+ #include <fcntl.h>
+@@ -803,6 +805,16 @@ bool BootAnimation::threadLoop() {
+     }
+ 
+     mCallbacks->shutdown();
++
++    // This process has nothing left to do. Exit here, without tearing down EGL: with the
++    // PowerVR SGX540 blobs the teardown / thread exit ends in SIGSEGV on every start. The
++    // kernel drops the GPU resources and SurfaceFlinger removes the layer on binder death.
++    const char* renderer = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
++    if (renderer != nullptr && strstr(renderer, "PowerVR SGX 540") != nullptr) {
++        ALOGD("Exiting without EGL teardown");
++        _exit(0);
++    }
++
+     eglMakeCurrent(mEgl, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+     eglDestroyContext(mEgl, mEglContext);
+     for (auto& display : mDisplays) {
+@@ -1384,19 +1396,10 @@ bool BootAnimation::movie() {
+         mClockEnabled = false;
+     }
+ 
+-    // Check if npot textures are supported
+-    mUseNpotTextures = false;
+-    String8 gl_extensions;
+-    const char* exts = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
+-    if (!exts) {
+-        glGetError();
+-    } else {
+-        gl_extensions = exts;
+-        if ((gl_extensions.find("GL_ARB_texture_non_power_of_two") != -1) ||
+-            (gl_extensions.find("GL_OES_texture_npot") != -1)) {
+-            mUseNpotTextures = true;
+-        }
+-    }
++    // OpenGL ES 2.0 core allows NPOT textures with CLAMP_TO_EDGE and no mipmaps, which is all we use.
++    // Padding to a power of two is wrong here: the quad samples the whole texture, so drivers
++    // without GL_OES_texture_npot (PowerVR SGX540) showed frames shrunk into the top-left corner.
++    mUseNpotTextures = true;
+ 
+     mDecodeOpaqueImageTo565 = android::base::GetBoolProperty(DECODE_RGB565_PROP_NAME, false);
+ 
+diff --git a/core/java/android/app/ActivityThread.java b/core/java/android/app/ActivityThread.java
+index b7d9f6530..f47cf1031 100644
+--- a/core/java/android/app/ActivityThread.java
++++ b/core/java/android/app/ActivityThread.java
+@@ -4330,6 +4330,13 @@ public final class ActivityThread extends ClientTransactionHandler
+             if (isSystem()) {
+                 return VM_PROCESS_STATE_JANK_PERCEPTIBLE;
+             }
++            // SystemUI drops from PERSISTENT_UI to PERSISTENT each time the shade closes,
++            // and ART answers with a full compacting GC: on slow devices that is most of
++            // a second of CPU, right as the user goes back to the app below. Persistent
++            // processes stay jank perceptible, as they were before the narrowing.
++            if (processState == ActivityManager.PROCESS_STATE_PERSISTENT) {
++                return VM_PROCESS_STATE_JANK_PERCEPTIBLE;
++            }
+         }
+ 
+         return VM_PROCESS_STATE_JANK_IMPERCEPTIBLE;
+diff --git a/libs/hwui/HardwareBitmapUploader.cpp b/libs/hwui/HardwareBitmapUploader.cpp
+index 5966b476b..cdfd7adbd 100644
+--- a/libs/hwui/HardwareBitmapUploader.cpp
++++ b/libs/hwui/HardwareBitmapUploader.cpp
+@@ -22,6 +22,7 @@
+ #include <GLES2/gl2ext.h>
+ #include <GLES3/gl3.h>
+ #include <SkBitmap.h>
++#include <android-base/properties.h>
+ #include <SkCanvas.h>
+ #include <SkImage.h>
+ #include <SkImageAndroid.h>
+@@ -431,6 +432,31 @@ static void createUploader(bool usingGL) {
+     }
+ }
+ 
++// Some GL drivers (PowerVR SGX540) corrupt glTexSubImage2D uploads into an AHardwareBuffer (rows are
++// written tightly packed instead of at the buffer stride, CPU cache not flushed). Copy with the CPU there.
++static bool useCpuUpload() {
++    static const bool enabled =
++            android::base::GetBoolProperty("ro.hwui.hw_bitmap_cpu_upload", false);
++    return enabled;
++}
++
++static bool cpuUpload(const SkBitmap& bitmap, AHardwareBuffer* ahb) {
++    ATRACE_FORMAT("CPU copy to gralloc (%dx%d)", bitmap.width(), bitmap.height());
++    AHardwareBuffer_Desc desc;
++    AHardwareBuffer_describe(ahb, &desc);
++    void* dst = nullptr;
++    if (AHardwareBuffer_lock(ahb, AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY, -1, nullptr, &dst)) {
++        ALOGW("cpuUpload: AHardwareBuffer_lock() failed");
++        return false;
++    }
++    const size_t dstRowBytes = size_t(desc.stride) * bitmap.bytesPerPixel();
++    const size_t rowBytes = size_t(bitmap.width()) * bitmap.bytesPerPixel();
++    for (int y = 0; y < bitmap.height(); y++) {
++        memcpy(static_cast<char*>(dst) + y * dstRowBytes, bitmap.getAddr(0, y), rowBytes);
++    }
++    return AHardwareBuffer_unlock(ahb, nullptr) == 0;
++}
++
+ sk_sp<Bitmap> HardwareBitmapUploader::allocateHardwareBitmap(const SkBitmap& sourceBitmap) {
+     ATRACE_CALL();
+ 
+@@ -448,7 +474,9 @@ sk_sp<Bitmap> HardwareBitmapUploader::allocateHardwareBitmap(const SkBitmap& sou
+             .height = static_cast<uint32_t>(bitmap.height()),
+             .layers = 1,
+             .format = format.bufferFormat,
+-            .usage = AHARDWAREBUFFER_USAGE_CPU_READ_NEVER | AHARDWAREBUFFER_USAGE_CPU_WRITE_NEVER |
++            .usage = AHARDWAREBUFFER_USAGE_CPU_READ_NEVER |
++                     (useCpuUpload() ? AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY
++                                     : AHARDWAREBUFFER_USAGE_CPU_WRITE_NEVER) |
+                      AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE,
+     };
+     UniqueAHardwareBuffer ahb = allocateAHardwareBuffer(desc);
+@@ -457,10 +485,16 @@ sk_sp<Bitmap> HardwareBitmapUploader::allocateHardwareBitmap(const SkBitmap& sou
+         return nullptr;
+     };
+ 
+-    createUploader(usingGL);
++    if (useCpuUpload()) {
++        if (!cpuUpload(bitmap, ahb.get())) {
++            return nullptr;
++        }
++    } else {
++        createUploader(usingGL);
+ 
+-    if (!sUploader->uploadHardwareBitmap(bitmap, format, ahb.get())) {
+-        return nullptr;
++        if (!sUploader->uploadHardwareBitmap(bitmap, format, ahb.get())) {
++            return nullptr;
++        }
+     }
+     return Bitmap::createFrom(ahb.get(), bitmap.colorType(), bitmap.refColorSpace(),
+                               bitmap.alphaType(), Bitmap::computePalette(bitmap));
+diff --git a/libs/hwui/pipeline/skia/RenderNodeDrawable.cpp b/libs/hwui/pipeline/skia/RenderNodeDrawable.cpp
+index e505b37ee..a06a2bed1 100644
+--- a/libs/hwui/pipeline/skia/RenderNodeDrawable.cpp
++++ b/libs/hwui/pipeline/skia/RenderNodeDrawable.cpp
+@@ -16,6 +16,7 @@
+ 
+ #include "RenderNodeDrawable.h"
+ 
++#include <cutils/properties.h>
+ #include <SkPaint.h>
+ #include <SkPaintFilterCanvas.h>
+ #include <SkPoint.h>
+@@ -118,7 +119,13 @@ static void clipOutline(const Outline& outline, SkCanvas* canvas, const SkRect*
+         if (pendingClip && !pendingClip->contains(rect)) {
+             canvas->clipRect(*pendingClip);
+         }
+-        canvas->clipRRect(SkRRect::MakeRectXY(rect, radius, radius), SkClipOp::kIntersect, true);
++        // Measurement only (square corners): what does the antialiased outline clip cost?
++        static const bool sNoRoundClip = property_get_bool("debug.hwui.no_round_clip", false);
++        if (sNoRoundClip) {
++            canvas->clipRect(rect);
++        } else {
++            canvas->clipRRect(SkRRect::MakeRectXY(rect, radius, radius), SkClipOp::kIntersect, true);
++        }
+     } else {
+         if (pendingClip) {
+             (void)rect.intersect(*pendingClip);
+diff --git a/libs/hwui/pipeline/skia/SkiaOpenGLPipeline.cpp b/libs/hwui/pipeline/skia/SkiaOpenGLPipeline.cpp
+index 66ceb4aa4..2e7c5e01a 100644
+--- a/libs/hwui/pipeline/skia/SkiaOpenGLPipeline.cpp
++++ b/libs/hwui/pipeline/skia/SkiaOpenGLPipeline.cpp
+@@ -55,9 +55,15 @@ SkiaOpenGLPipeline::~SkiaOpenGLPipeline() {
+     mRenderThread.renderState().removeContextCallback(this);
+ }
+ 
+-MakeCurrentResult SkiaOpenGLPipeline::makeCurrent() {
+-    bool wasSurfaceless = mEglManager.isCurrent(EGL_NO_SURFACE);
++// PowerVR SGX: eglMakeCurrent() to another window waits until the GPU finished the previous
++// window's frame (15-28 ms). During the sync only the context is needed, so keep whatever window is
++// bound and switch in bindForDraw(), when the UI thread is no longer blocked.
++static bool lateWindowBind() {
++    static const bool sLate = property_get_bool("debug.hwui.late_window_bind", false);
++    return sLate;
++}
+ 
++MakeCurrentResult SkiaOpenGLPipeline::makeCurrent() {
+     // In case the surface was destroyed (e.g. a previous trimMemory call) we
+     // need to recreate it here.
+     if (mHardwareBuffer) {
+@@ -66,6 +72,20 @@ MakeCurrentResult SkiaOpenGLPipeline::makeCurrent() {
+         setSurface(mNativeWindow.get(), mSwapBehavior);
+     }
+ 
++    if (lateWindowBind() && !mHardwareBuffer && mEglSurface != EGL_NO_SURFACE &&
++        !mEglManager.isCurrent(EGL_NO_SURFACE)) {
++        return MakeCurrentResult::AlreadyCurrent;
++    }
++    return bindWindow();
++}
++
++bool SkiaOpenGLPipeline::bindForDraw() {
++    if (!lateWindowBind() || mHardwareBuffer) return true;
++    return bindWindow() != MakeCurrentResult::Failed;
++}
++
++MakeCurrentResult SkiaOpenGLPipeline::bindWindow() {
++    bool wasSurfaceless = mEglManager.isCurrent(EGL_NO_SURFACE);
+     EGLint error = 0;
+     if (!mEglManager.makeCurrent(mEglSurface, &error)) {
+         return MakeCurrentResult::AlreadyCurrent;
+diff --git a/libs/hwui/platform/android/pipeline/skia/SkiaOpenGLPipeline.h b/libs/hwui/platform/android/pipeline/skia/SkiaOpenGLPipeline.h
+index be93be9f5..d8880e56e 100644
+--- a/libs/hwui/platform/android/pipeline/skia/SkiaOpenGLPipeline.h
++++ b/libs/hwui/platform/android/pipeline/skia/SkiaOpenGLPipeline.h
+@@ -36,6 +36,7 @@ public:
+     virtual ~SkiaOpenGLPipeline();
+ 
+     renderthread::MakeCurrentResult makeCurrent() override;
++    bool bindForDraw() override;
+     renderthread::Frame getFrame() override;
+     renderthread::IRenderPipeline::DrawResult draw(
+             const renderthread::Frame& frame, const SkRect& screenDirty, const SkRect& dirty,
+@@ -71,6 +72,8 @@ protected:
+     void onContextDestroyed() override;
+ 
+ private:
++    renderthread::MakeCurrentResult bindWindow();
++
+     renderthread::EglManager& mEglManager;
+     EGLSurface mEglSurface = EGL_NO_SURFACE;
+     sp<ANativeWindow> mNativeWindow;
+diff --git a/libs/hwui/renderthread/CanvasContext.cpp b/libs/hwui/renderthread/CanvasContext.cpp
+index 4f4223833..62fc20e80 100644
+--- a/libs/hwui/renderthread/CanvasContext.cpp
++++ b/libs/hwui/renderthread/CanvasContext.cpp
+@@ -700,6 +700,13 @@ void CanvasContext::draw(bool solelyTextureViewUpdates) {
+             return SkippedFrameReason::NothingToDraw;
+         }
+ 
++        if (!mHardwareBuffer && !mRenderPipeline->bindForDraw()) {
++            // Same recovery as a failed makeCurrent(): the next sync reports the lost surface.
++            mHaveNewSurface = true;
++            setSurface(nullptr);
++            return SkippedFrameReason::NoOutputTarget;
++        }
++
+         return std::nullopt;
+     }();
+     if (skippedFrameReason) {
+diff --git a/libs/hwui/renderthread/IRenderPipeline.h b/libs/hwui/renderthread/IRenderPipeline.h
+index 012dae474..fb8573408 100644
+--- a/libs/hwui/renderthread/IRenderPipeline.h
++++ b/libs/hwui/renderthread/IRenderPipeline.h
+@@ -56,6 +56,8 @@ class IRenderPipeline {
+ public:
+     virtual MakeCurrentResult makeCurrent() = 0;
+     virtual Frame getFrame() = 0;
++    // Called right before getFrame(), after the UI thread was released. False: the window is gone.
++    virtual bool bindForDraw() { return true; }
+ 
+     // Result of IRenderPipeline::draw
+     struct DrawResult {
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/ui/view/KeyguardRootView.kt b/packages/SystemUI/src/com/android/systemui/keyguard/ui/view/KeyguardRootView.kt
+index f2b28d964..4e4ba4848 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/view/KeyguardRootView.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/view/KeyguardRootView.kt
+@@ -29,4 +29,8 @@ class KeyguardRootView(
+     ConstraintLayout(
+         context,
+         attrs,
+-    )
++    ) {
++    // Children do not overlap enough to need it: without this every fade of the lock screen draws it
++    // off screen at full size (43-50 ms GPU per frame on the P5110).
++    override fun hasOverlappingRendering() = false
++}
+diff --git a/services/core/jni/com_android_server_utils_AnrTimer.cpp b/services/core/jni/com_android_server_utils_AnrTimer.cpp
+index a20ad91d3..deb740f00 100644
+--- a/services/core/jni/com_android_server_utils_AnrTimer.cpp
++++ b/services/core/jni/com_android_server_utils_AnrTimer.cpp
+@@ -548,9 +548,11 @@ class AnrTimerService::ProcessStats {
+             return false;
+         }
+         buffer[len] = 0;
+-        unsigned long t1;
+-        unsigned long t2;
+-        if (sscanf(buffer, "%lu %lu", &t1, &t2) != 2) {
++        // The values are nanoseconds: unsigned long would overflow after 4.3 s
++        // on 32-bit devices.
++        uint64_t t1;
++        uint64_t t2;
++        if (sscanf(buffer, "%" SCNu64 " %" SCNu64, &t1, &t2) != 2) {
+             return false;
+         }
+         cpu_time = t1;

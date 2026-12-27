@@ -1,0 +1,31 @@
+From 34fe94555d1318cb841c5d2fd496db7e8f92ece1 Mon Sep 17 00:00:00 2001
+From: lt02-port <lt02-port@localhost>
+Date: Sat, 19 Dec 2026 22:21:37 +0100
+Subject: [PATCH 2/2] cros_gralloc: drop DRM master after opening the device
+
+On a card-only device (simpledrm, P5110) the allocator became master and
+drm_hwcomposer then fell back to a headless display.
+
+Change-Id: I6a50230f7f4e40643fb2a1988c924648c1ea3750
+---
+ cros_gralloc/cros_gralloc_driver.cc | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/cros_gralloc/cros_gralloc_driver.cc b/cros_gralloc/cros_gralloc_driver.cc
+index 706dee9..baff7db 100644
+--- a/cros_gralloc/cros_gralloc_driver.cc
++++ b/cros_gralloc/cros_gralloc_driver.cc
+@@ -112,6 +112,10 @@ static struct driver *init_try_node(int idx, char const *str)
+ 	drv = drv_create(fd, NULL);
+ 	if (!drv)
+ 		close(fd);
++	else
++		// The first opener of a card node becomes DRM master; leave that to the
++		// composer. No effect on render nodes or if we are not master.
++		drmDropMaster(fd);
+ 
+ 	return drv;
+ }
+-- 
+2.25.1
+

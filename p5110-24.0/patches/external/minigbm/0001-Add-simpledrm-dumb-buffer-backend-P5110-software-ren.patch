@@ -1,0 +1,48 @@
+From 134fd01a0824f5d54efd554320714861ddff23b9 Mon Sep 17 00:00:00 2001
+From: lt02-port <lt02-port@localhost>
+Date: Sat, 19 Dec 2026 08:48:13 +0100
+Subject: [PATCH 1/2] Add simpledrm dumb-buffer backend (P5110 software
+ rendering)
+
+Change-Id: I7799fdac8fb7449d2836e892d418842d64d9091f
+---
+ drv.c         | 3 ++-
+ dumb_driver.c | 1 +
+ 2 files changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/drv.c b/drv.c
+index b74ed99..8e0edd3 100644
+--- a/drv.c
++++ b/drv.c
+@@ -53,6 +53,7 @@ extern const struct backend backend_nouveau;
+ extern const struct backend backend_komeda;
+ extern const struct backend backend_radeon;
+ extern const struct backend backend_rockchip;
++extern const struct backend backend_simpledrm;
+ extern const struct backend backend_sun4i_drm;
+ extern const struct backend backend_synaptics;
+ extern const struct backend backend_virtgpu;
+@@ -80,7 +81,7 @@ static const struct backend *drv_backend_list[] = {
+ 	&backend_evdi,	    &backend_komeda,	&backend_marvell, &backend_mediatek,
+ 	&backend_meson,	    &backend_nouveau,	&backend_radeon,  &backend_rockchip,
+ 	&backend_sun4i_drm, &backend_synaptics, &backend_udl,	  &backend_virtgpu,
+-	&backend_vkms,	    &backend_mock
++	&backend_vkms,	    &backend_simpledrm, &backend_mock
+ };
+ 
+ void drv_preload(bool load)
+diff --git a/dumb_driver.c b/dumb_driver.c
+index 98c9ba7..fed7f4b 100644
+--- a/dumb_driver.c
++++ b/dumb_driver.c
+@@ -72,6 +72,7 @@ INIT_DUMB_DRIVER(meson)
+ INIT_DUMB_DRIVER(nouveau)
+ INIT_DUMB_DRIVER(radeon)
+ INIT_DUMB_DRIVER_WITH_NAME(sun4i_drm, "sun4i-drm")
++INIT_DUMB_DRIVER(simpledrm)
+ INIT_DUMB_DRIVER(synaptics)
+ INIT_DUMB_DRIVER(udl)
+ INIT_DUMB_DRIVER(vkms)
+-- 
+2.25.1
+

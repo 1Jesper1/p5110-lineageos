@@ -1,0 +1,30 @@
+From e767735d0007830be75b36f2268139a95dd87b6e Mon Sep 17 00:00:00 2001
+From: lt02-port <lt02-port@localhost>
+Date: Fri, 18 Dec 2026 19:37:18 +0100
+Subject: [PATCH] init: do not abort reboot,recovery when /misc is missing
+ (SM-T110)
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Change-Id: I4f17ab504a768fdc679b14c2aaaeb0c19e3ba3fd
+---
+ init/reboot.cpp | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/init/reboot.cpp b/init/reboot.cpp
+index a1eecbf..63fa1b3 100644
+--- a/init/reboot.cpp
++++ b/init/reboot.cpp
+@@ -1124,8 +1124,9 @@ void HandlePowerctlMessage(const std::string& command) {
+                 if (!CommandIsPresent(&boot)) {
+                     strlcpy(boot.command, "boot-recovery", sizeof(boot.command));
+                     if (std::string err; !write_bootloader_message(boot, &err)) {
++                        // lt02/goya: no /misc partition; the kernel passes "recovery" to the
++                        // bootloader through the PMIC, so go on with the reboot.
+                         LOG(ERROR) << "Failed to set bootloader message: " << err;
+-                        return;
+                     }
+                 }
+             } else if (std::find(cmd_params.begin(), cmd_params.end(), "quiescent") !=
+-- 
+2.25.1
+

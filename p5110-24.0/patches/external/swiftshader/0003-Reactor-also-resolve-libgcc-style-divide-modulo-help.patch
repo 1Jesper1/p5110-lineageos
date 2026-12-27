@@ -1,0 +1,50 @@
+From 541afce367376387aaa5888453b8637f06a2e051 Mon Sep 17 00:00:00 2001
+From: lt02-port <lt02-port@localhost>
+Date: Sat, 19 Dec 2026 22:07:31 +0100
+Subject: [PATCH 3/3] Reactor: also resolve libgcc-style divide/modulo helpers
+ on ARM
+
+LLVM emitted __divsi3 and __modsi3 for this target (seen on Cortex-A9).
+
+Change-Id: I0dd9b2c6c448b10e02590edfcfc07d2fc1c8263e
+---
+ src/Reactor/LLVMJIT.cpp | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/src/Reactor/LLVMJIT.cpp b/src/Reactor/LLVMJIT.cpp
+index 76cb932..830336e 100644
+--- a/src/Reactor/LLVMJIT.cpp
++++ b/src/Reactor/LLVMJIT.cpp
+@@ -114,6 +114,14 @@ extern "C" void _chkstk();
+ #endif
+ #ifdef __ARM_EABI__
+ extern "C" signed __aeabi_idivmod();
++extern "C" void __divsi3();
++extern "C" void __modsi3();
++extern "C" void __udivsi3();
++extern "C" void __umodsi3();
++extern "C" void __divdi3();
++extern "C" void __moddi3();
++extern "C" void __udivdi3();
++extern "C" void __umoddi3();
+ // CPUs without hardware divide (Cortex-A9) make LLVM emit these runtime calls.
+ extern "C" void __aeabi_idiv();
+ extern "C" void __aeabi_uidiv();
+@@ -648,6 +656,14 @@ class ExternalSymbolGenerator : public llvm::orc::JITDylib::DefinitionGenerator
+ 
+ #ifdef __ARM_EABI__
+ 			functions.try_emplace("__aeabi_idivmod", reinterpret_cast<void *>(__aeabi_idivmod));
++			functions.try_emplace("__divsi3", reinterpret_cast<void *>(__divsi3));
++			functions.try_emplace("__modsi3", reinterpret_cast<void *>(__modsi3));
++			functions.try_emplace("__udivsi3", reinterpret_cast<void *>(__udivsi3));
++			functions.try_emplace("__umodsi3", reinterpret_cast<void *>(__umodsi3));
++			functions.try_emplace("__divdi3", reinterpret_cast<void *>(__divdi3));
++			functions.try_emplace("__moddi3", reinterpret_cast<void *>(__moddi3));
++			functions.try_emplace("__udivdi3", reinterpret_cast<void *>(__udivdi3));
++			functions.try_emplace("__umoddi3", reinterpret_cast<void *>(__umoddi3));
+ 			functions.try_emplace("__aeabi_idiv", reinterpret_cast<void *>(__aeabi_idiv));
+ 			functions.try_emplace("__aeabi_uidiv", reinterpret_cast<void *>(__aeabi_uidiv));
+ 			functions.try_emplace("__aeabi_uidivmod", reinterpret_cast<void *>(__aeabi_uidivmod));
+-- 
+2.25.1
+

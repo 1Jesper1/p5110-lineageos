@@ -1,0 +1,36 @@
+diff --git a/app/src/main/java/org/lineageos/glimpse/viewmodels/LocalPlayerViewModel.kt b/app/src/main/java/org/lineageos/glimpse/viewmodels/LocalPlayerViewModel.kt
+index 3441779..c5aa87b 100644
+--- a/app/src/main/java/org/lineageos/glimpse/viewmodels/LocalPlayerViewModel.kt
++++ b/app/src/main/java/org/lineageos/glimpse/viewmodels/LocalPlayerViewModel.kt
+@@ -13,6 +13,7 @@ import androidx.media3.common.AudioAttributes
+ import androidx.media3.common.C
+ import androidx.media3.common.MediaItem
+ import androidx.media3.common.util.UnstableApi
++import androidx.media3.exoplayer.DefaultRenderersFactory
+ import androidx.media3.exoplayer.ExoPlayer
+ import androidx.media3.exoplayer.source.ProgressiveMediaSource
+ import androidx.preference.PreferenceManager
+@@ -57,7 +58,11 @@ class LocalPlayerViewModel(
+     )
+ 
+     // ExoPlayer
+-    val exoPlayer = ExoPlayer.Builder(applicationContext)
++    val exoPlayer = ExoPlayer.Builder(
++        applicationContext,
++        // The hardware decoder is refused while the camera is open: take the software one then.
++        DefaultRenderersFactory(applicationContext).setEnableDecoderFallback(true)
++    )
+         .setAudioAttributes(
+             AudioAttributes.Builder()
+                 .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+@@ -425,6 +430,10 @@ class LocalPlayerViewModel(
+      * @see ExoPlayer.play
+      */
+     fun play() {
++        // After a playback error (the camera took the decoder) play() alone does nothing.
++        if (exoPlayer.playerError != null) {
++            exoPlayer.prepare()
++        }
+         exoPlayer.play()
+     }
+ 

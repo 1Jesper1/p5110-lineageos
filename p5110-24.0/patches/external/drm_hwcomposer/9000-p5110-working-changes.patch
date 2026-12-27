@@ -1,0 +1,84 @@
+diff --git a/Android.bp b/Android.bp
+index 4183e34..0b8d92e 100644
+--- a/Android.bp
++++ b/Android.bp
+@@ -210,7 +210,9 @@ cc_binary {
+         "sdm_backend",
+     ],
+ 
+-    srcs: ["bufferinfo/legacy/BufferInfoLibdrm.cpp"],
++    // P5110: stock IMG gralloc handle layout (docs/SGX-A17-FEASIBILITY.md)
++    srcs: [":drm_hwcomposer_platformimagination"],
++    include_dirs: ["hardware/ti/am57x/libhwcomposer"],
+ 
+     relative_install_path: "hw",
+     vendor: true,
+diff --git a/bufferinfo/legacy/BufferInfoImagination.cpp b/bufferinfo/legacy/BufferInfoImagination.cpp
+index 8dda6e2..4c44fff 100644
+--- a/bufferinfo/legacy/BufferInfoImagination.cpp
++++ b/bufferinfo/legacy/BufferInfoImagination.cpp
+@@ -36,7 +36,10 @@ auto BufferInfoImagination::GetBoInfo(buffer_handle_t handle)
+     return {};
+ 
+   /* Extra bits are responsible for buffer compression and memory layout */
+-  if (hnd->iFormat & ~0x10f) {
++  // YV12 (video, camera): describe it. The display cannot scan it out, the import fails and the GPU composes the layer.
++  // Returning nothing here made the whole validate fail with BAD_LAYER, ~25 times a second (12-25).
++  const bool yv12 = hnd->iFormat == HAL_PIXEL_FORMAT_YV12;
++  if (!yv12 && (hnd->iFormat & ~0x10f)) {
+     ALOGV("Special buffer formats are not supported");
+     return {};
+   }
+@@ -46,14 +49,33 @@ auto BufferInfoImagination::GetBoInfo(buffer_handle_t handle)
+   bi.width = hnd->iWidth;
+   bi.height = hnd->iHeight;
+   bi.prime_fds[0] = hnd->fd[0];
+-  bi.pitches[0] = ALIGN(hnd->iWidth, HW_ALIGN) * hnd->uiBpp >> 3;
++  // The SGX540 gralloc on OMAP4 aligns rows to 32 pixels (hardware/ti/omap4/hwc/hal_public.h),
++  // not to the 16 of the AM57x header used here. Wrong: a 169 pixel wide taskbar shows as dots.
++  constexpr int kStrideAlign = 32;
++  bi.pitches[0] = ALIGN(hnd->iWidth, kStrideAlign) * hnd->uiBpp >> 3;
+ 
+   switch (hnd->iFormat) {
++    case HAL_PIXEL_FORMAT_YV12:
++      bi.format = DRM_FORMAT_YVU420;
++      bi.pitches[0] = ALIGN(hnd->iWidth, kStrideAlign);
++      bi.pitches[1] = bi.pitches[2] = ALIGN(bi.pitches[0] / 2, 16);
++      bi.offsets[1] = bi.pitches[0] * hnd->iHeight;
++      bi.offsets[2] = bi.offsets[1] + bi.pitches[1] * (hnd->iHeight / 2);
++      bi.prime_fds[1] = bi.prime_fds[2] = hnd->fd[0];
++      break;
+ #ifdef HAL_PIXEL_FORMAT_BGRX_8888
+     case HAL_PIXEL_FORMAT_BGRX_8888:
+       bi.format = DRM_FORMAT_XRGB8888;
+       break;
+ #endif
++    // Keep the alpha: overlay planes blend see-through windows (taskbar). omapdrm has no ABGR8888,
++    // so RGBA layers fail the import and are composed by the GPU instead.
++    case HAL_PIXEL_FORMAT_RGBA_8888:
++      bi.format = DRM_FORMAT_ABGR8888;
++      break;
++    case HAL_PIXEL_FORMAT_RGBX_8888:
++      bi.format = DRM_FORMAT_XBGR8888;
++      break;
+     default:
+       bi.format = ConvertHalFormatToDrm(hnd->iFormat & 0xf);
+       if (bi.format == DRM_FORMAT_INVALID) {
+diff --git a/hwc3/ComposerClient.cpp b/hwc3/ComposerClient.cpp
+index 0e5d7d9..96b5f07 100644
+--- a/hwc3/ComposerClient.cpp
++++ b/hwc3/ComposerClient.cpp
+@@ -497,8 +497,11 @@ ComposerClient::~ComposerClient() {
+   DEBUG_FUNC();
+   stats_poller_.reset();
+   if (hwc_) {
+-    const std::unique_lock lock(hwc_->GetResMan().GetMainLock());
+-    hwc_->DeinitDisplays();
++    {
++      // The lock lives inside hwc_: release it before destroying hwc_.
++      const std::unique_lock lock(hwc_->GetResMan().GetMainLock());
++      hwc_->DeinitDisplays();
++    }
+     hwc_.reset();
+   }
+   ALOGD("removed composer client");

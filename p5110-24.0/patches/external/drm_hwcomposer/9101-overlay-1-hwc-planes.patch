@@ -1,0 +1,33 @@
+diff --git a/compositor/LayerToPlaneJoiningPlan.cpp b/compositor/LayerToPlaneJoiningPlan.cpp
+index 9e33d87..b5dc5b7 100644
+--- a/compositor/LayerToPlaneJoiningPlan.cpp
++++ b/compositor/LayerToPlaneJoiningPlan.cpp
+@@ -33,15 +33,20 @@ auto LayerToPlaneJoiningPlan::CreateLayerToPlaneJoiningPlan(
+   int z_pos = 0;
+   for (auto &dhl : composition) {
+     std::shared_ptr<BindingOwner<DrmPlane>> plane;
+-    /* Skip unsupported planes */
+-    do {
+-      if (avail_planes.empty()) {
+-        return {};
++    /* First plane that takes the layer; the others stay for the layers above.
++     * zpos is set per plane (omapdrm: mutable), so the primary plane, which has no
++     * YUV formats, can sit above a video plane.
++     */
++    for (auto it = avail_planes.begin(); it != avail_planes.end(); ++it) {
++      if ((*it)->Get()->IsValidForLayer(&dhl)) {
++        plane = *it;
++        avail_planes.erase(it);
++        break;
+       }
+-
+-      plane = *avail_planes.begin();
+-      avail_planes.erase(avail_planes.begin());
+-    } while (!plane->Get()->IsValidForLayer(&dhl));
++    }
++    if (!plane) {
++      return {};
++    }
+ 
+     LayerToPlaneJoining joining = {
+         .layer = std::move(dhl),

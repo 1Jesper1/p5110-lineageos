@@ -1,0 +1,31 @@
+--- a/bufferinfo/legacy/BufferInfoImagination.cpp	2026-12-26 09:51:35.483125911 +0100
++++ b/bufferinfo/legacy/BufferInfoImagination.cpp	2026-12-26 09:51:35.513122722 +0100
+@@ -16,6 +16,7 @@
+ 
+ #include "BufferInfoImagination.h"
+ 
++#include <unistd.h>
+ #include <xf86drm.h>
+ 
+ #include <cerrno>
+@@ -62,6 +63,20 @@
+       bi.offsets[1] = bi.pitches[0] * hnd->iHeight;
+       bi.offsets[2] = bi.offsets[1] + bi.pitches[1] * (hnd->iHeight / 2);
+       bi.prime_fds[1] = bi.prime_fds[2] = hnd->fd[0];
++      // Zero-copy video (gralloc PRIVATE_0): declared YV12, holds the decoder's padded NV12 picture. Luma at 0,
++      // interleaved chroma at 2/3 of the buffer, same pitch; the layer's crop picks the picture. Such a buffer is
++      // told apart by its size, far above a YV12 one: 6144 x (coded height rounded up to 32, + 96).
++      if (const off_t video = hnd->iHeight < 48 ? 0 : 6144 * (((hnd->iHeight - 48 + 31) & ~31) + 96);
++          video && !(hnd->iWidth % 128) && lseek(hnd->fd[0], 0, SEEK_END) == video) {
++        bi.format = DRM_FORMAT_NV12;
++        bi.pitches[1] = bi.pitches[0];
++        bi.offsets[1] = video * 2 / 3;
++        bi.pitches[2] = bi.offsets[2] = 0;
++        bi.prime_fds[2] = -1;
++        // The layer's dataspace overrides these (HwcLayer). omapdrm defaults to full range.
++        bi.color_encoding = BufferColorEncoding::kItuRec601;
++        bi.sample_range = BufferSampleRange::kLimitedRange;
++      }
+       break;
+ #ifdef HAL_PIXEL_FORMAT_BGRX_8888
+     case HAL_PIXEL_FORMAT_BGRX_8888:

@@ -1,0 +1,172 @@
+diff --git a/quickstep/src/com/android/launcher3/taskbar/PerDisplayTaskbarResource.kt b/quickstep/src/com/android/launcher3/taskbar/PerDisplayTaskbarResource.kt
+index 63a3ed4..3f81972 100644
+--- a/quickstep/src/com/android/launcher3/taskbar/PerDisplayTaskbarResource.kt
++++ b/quickstep/src/com/android/launcher3/taskbar/PerDisplayTaskbarResource.kt
+@@ -189,6 +189,10 @@ class PerDisplayTaskbarResource(
+             }
+     }
+ 
++    /** Current display properties, compared to avoid redundant taskbar recreation. */
++    fun displayInfo(): Any? =
++        windowContext.appComponent.displayController.getInfoForDisplay(displayId)
++
+     private fun removeExistingTaskbar() {
+         taskbar?.onDestroy()
+         taskbar = null
+diff --git a/quickstep/src/com/android/launcher3/taskbar/TaskbarActivityContext.java b/quickstep/src/com/android/launcher3/taskbar/TaskbarActivityContext.java
+index ba7d96c..91b1208 100644
+--- a/quickstep/src/com/android/launcher3/taskbar/TaskbarActivityContext.java
++++ b/quickstep/src/com/android/launcher3/taskbar/TaskbarActivityContext.java
+@@ -1400,7 +1400,9 @@ public class TaskbarActivityContext extends BaseTaskbarContext {
+             });
+         }
+         anim.start();
+-        if (skipAnim) {
++        // Slow GPUs: each fade frame redraws the taskbar window while the shade opens.
++        if (skipAnim || android.os.SystemProperties.getBoolean(
++                "persist.sys.shade_snap_taskbar", false)) {
+             anim.end();
+         }
+ 
+diff --git a/quickstep/src/com/android/launcher3/taskbar/TaskbarInsetsController.kt b/quickstep/src/com/android/launcher3/taskbar/TaskbarInsetsController.kt
+index cfec0db..6e0e0b0 100644
+--- a/quickstep/src/com/android/launcher3/taskbar/TaskbarInsetsController.kt
++++ b/quickstep/src/com/android/launcher3/taskbar/TaskbarInsetsController.kt
+@@ -117,6 +117,8 @@ class TaskbarInsetsController(val context: TaskbarActivityContext) : LoggableTas
+ 
+     fun onTaskbarOrBubblebarWindowHeightOrInsetsChanged() =
+         traceSection("$TAG.onTaskbarOrBubblebarWindowHeightOrInsetsChanged") {
++            // The window is going away; its insets are not used any more.
++            if (context.isDestroyed) return@traceSection
+             val taskbarStashController = controllers.taskbarStashController
+             val tappableHeight = taskbarStashController.tappableHeightToReportToApps
+             // We only report tappableElement height for unstashed, persistent taskbar,
+diff --git a/quickstep/src/com/android/launcher3/taskbar/TaskbarManagerImpl.java b/quickstep/src/com/android/launcher3/taskbar/TaskbarManagerImpl.java
+index d407b0b..2e82ea9 100644
+--- a/quickstep/src/com/android/launcher3/taskbar/TaskbarManagerImpl.java
++++ b/quickstep/src/com/android/launcher3/taskbar/TaskbarManagerImpl.java
+@@ -48,7 +48,9 @@ import android.net.Uri;
+ import android.os.Bundle;
+ import android.os.Handler;
+ import android.os.IBinder;
++import android.os.Process;
+ import android.os.Trace;
++import android.os.UserManager;
+ import android.provider.Settings;
+ import android.util.Log;
+ import android.view.Display;
+@@ -753,6 +755,13 @@ public class TaskbarManagerImpl {
+             PerDisplayTaskbarResource resource, int duration, String caller) {
+         Preconditions.assertTaskbarUiThread();
+         resource.debugMsg("recreateTaskbarForDisplay");
++        if (!mUserUnlocked && isUnlockPending()) {
++            // onUserUnlocked() is still queued and builds every taskbar, so one built now
++            // would be thrown away right after. While the user really is locked we do build:
++            // on large screens the taskbar is the navigation bar.
++            resource.debugMsg("recreateTaskbarForDisplay: skipped, unlock pending: " + caller);
++            return;
++        }
+         String traceName = "recreateTaskbarForDisplay: caller=" + caller;
+         String traceNameTruncated = traceName.substring(0, Math.min(traceName.length(), 80));
+         Trace.beginSection(traceNameTruncated);
+@@ -845,6 +854,7 @@ public class TaskbarManagerImpl {
+             taskbarRootLayout.addView(taskbar.getDragLayer());
+             taskbarRootLayout.setVisibility(getTaskbarVisibility(taskbar.isUserSetupComplete()));
+             taskbar.notifyUpdateLayoutParams();
++            mBuiltState.put(displayId, getBuildState(resource, taskbar, dp));
+         } finally {
+             Trace.endSection();
+             if (taskbar != null) {
+@@ -1044,6 +1054,15 @@ public class TaskbarManagerImpl {
+         mResources.dump(prefix, pw);
+     }
+ 
++    /**
++     * Whether the user is already unlocked while {@link #mUserUnlocked} is still false, because
++     * {@link LockedUserState} has not yet handled the unlock broadcast on the main thread.
++     */
++    private boolean isUnlockPending() {
++        UserManager userManager = mBaseContext.getSystemService(UserManager.class);
++        return userManager != null && userManager.isUserUnlocked(Process.myUserHandle());
++    }
++
+     private int getTaskbarVisibility(boolean isUserSetupComplete) {
+         if (!isUserSetupComplete || mActivityInteractor == null) {
+             // Taskbar needs to be visible 1) during SUW flow, otherwise SUW UI will not properly
+@@ -1133,10 +1152,44 @@ public class TaskbarManagerImpl {
+         if (!mUserUnlocked) {
+             return;
+         }
+-        resource.setDisplayChangeListener(change -> recreateTaskbarForDisplay(
+-                resource,
+-                /* duration= */ 0,
+-                /* caller */ "onDisplayInfoChanged: " + getChangeFlagsString(change)));
++        resource.setDisplayChangeListener(change -> {
++            if (change == com.android.launcher3.display.LauncherDisplayInfo.CHANGE_ROTATION
++                    && isTaskbarUpToDate(resource)) {
++                resource.debugMsg("onDisplayInfoChanged: taskbar up to date, not recreating");
++                return;
++            }
++            recreateTaskbarForDisplay(
++                    resource,
++                    /* duration= */ 0,
++                    /* caller */ "onDisplayInfoChanged: " + getChangeFlagsString(change));
++        });
++    }
++
++    /** Per display: what the current taskbar was built from. */
++    private final android.util.SparseArray<Object[]> mBuiltState =
++            new android.util.SparseArray<>();
++
++    private Object[] getBuildState(PerDisplayTaskbarResource resource,
++            TaskbarActivityContext taskbar, DeviceProfile dp) {
++        return new Object[] {
++                taskbar,
++                dp,
++                new android.content.res.Configuration(
++                        resource.getWindowContext().getResources().getConfiguration()),
++                resource.getWindowContext().getDisplay().getRotation()};
++    }
++
++    private boolean isTaskbarUpToDate(PerDisplayTaskbarResource resource) {
++        TaskbarActivityContext taskbar = resource.getTaskbar();
++        var idp = mUnlockedIDP.getIfReady();
++        if (taskbar == null || idp == null || resource.isExternalDisplay()
++                || !resource.isTaskbarEnabled()) {
++            return false;
++        }
++        return java.util.Arrays.equals(
++                mBuiltState.get(resource.getDisplayId()),
++                getBuildState(resource, taskbar,
++                        idp.getDeviceProfile(resource.getWindowContext())));
+     }
+ 
+     private Unit onDisplayConfigurationChanged(PerDisplayTaskbarResource resource, int configDiff) {
+@@ -1154,9 +1207,11 @@ public class TaskbarManagerImpl {
+             // Re-initialize for screen size change? Should this be done
+             // by looking at screen-size change flag in configDiff in the
+             // block above?
+-            resource.debugMsg("onConfigurationChanged: call recreateTaskbars");
+-            recreateTaskbarForDisplay(resource, /* duration= */ 0,
+-                    "onConfigChanged, taskbarEnabled");
++            if (!isTaskbarUpToDate(resource)) {
++                resource.debugMsg("onConfigurationChanged: call recreateTaskbars");
++                recreateTaskbarForDisplay(resource, /* duration= */ 0,
++                        "onConfigChanged, taskbarEnabled");
++            }
+         }
+ 
+         // reset taskbar was pinned value, so we don't automatically unstash taskbar upon
+diff --git a/res/xml/default_workspace_6x5.xml b/res/xml/default_workspace_6x5.xml
+index f467df3..39aaa30 100644
+--- a/res/xml/default_workspace_6x5.xml
++++ b/res/xml/default_workspace_6x5.xml
+@@ -87,7 +87,7 @@
+         launcher:x="1"
+         launcher:y="1"
+         launcher:spanX="4"
+-        launcher:spanY="1" />
++        launcher:spanY="2" />
+ 
+     <!-- Google Folder -->
+     <!-- Google, Gmail, Maps, YouTube, Drive, YouTube Music, Play Movies, Duo, Photos -->

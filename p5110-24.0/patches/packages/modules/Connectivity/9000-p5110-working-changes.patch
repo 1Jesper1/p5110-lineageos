@@ -1,0 +1,15 @@
+diff --git a/bpf/loader/NetBpfLoad.cpp b/bpf/loader/NetBpfLoad.cpp
+index 03b6b2b..badb271 100644
+--- a/bpf/loader/NetBpfLoad.cpp
++++ b/bpf/loader/NetBpfLoad.cpp
+@@ -1814,7 +1814,9 @@ static int doLoad(char** argv, char * const envp[]) {
+         // remnants on an older or 32-bit kernel yields a half-populated, inconsistent
+         // set of maps, so treat such kernels exactly like the no-bpf() case.
+         const bool unsupportedKernel = isAtLeast25Q2 &&
+-                (isKernel32Bit() || !isAtLeastKernelVersion(5, 10));
++                ((isKernel32Bit() &&
++                  !android::base::GetBoolProperty("ro.netbpfload.allow_32bit", false)) ||
++                 !isAtLeastKernelVersion(5, 10));
+         if (noBpf || unsupportedKernel) {
+             if (noBpf) {
+                 ALOGW("Kernel has no bpf() syscall, skipping all bpf programs.");

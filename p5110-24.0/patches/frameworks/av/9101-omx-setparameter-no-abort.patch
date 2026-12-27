@@ -1,0 +1,21 @@
+--- a/media/libstagefright/omx/SimpleSoftOMXComponent.cpp	2026-12-26 15:51:00.881159652 +0100
++++ b/media/libstagefright/omx/SimpleSoftOMXComponent.cpp	2026-12-26 15:51:00.941159636 +0100
+@@ -144,7 +144,17 @@
+         OMX_INDEXTYPE index, const OMX_PTR params) {
+     Mutex::Autolock autoLock(mLock);
+ 
+-    CHECK(isSetParameterAllowed(index, params));
++    // Refuse instead of aborting: an abort takes down every codec in the process.
++    if (!isSetParameterAllowed(index, params)) {
++        ALOGE("setParameter refused: index %#x state %d target %d", (unsigned)index, mState, mTargetState);
++        for (size_t i = 0; i < mPorts.size(); ++i) {
++            const PortInfo &port = mPorts.itemAt(i);
++            ALOGE("  port %zu: enabled %d populated %d transition %d buffers %zu of %u", i,
++                    port.mDef.bEnabled, port.mDef.bPopulated, port.mTransition, port.mBuffers.size(),
++                    (unsigned)port.mDef.nBufferCountActual);
++        }
++        return OMX_ErrorIncorrectStateOperation;
++    }
+ 
+     return internalSetParameter(index, params);
+ }

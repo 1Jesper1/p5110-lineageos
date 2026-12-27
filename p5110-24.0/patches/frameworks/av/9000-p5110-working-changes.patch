@@ -1,0 +1,39 @@
+diff --git a/media/codec2/components/vpx/C2SoftVpxDec.cpp b/media/codec2/components/vpx/C2SoftVpxDec.cpp
+index b550473..3832524 100644
+--- a/media/codec2/components/vpx/C2SoftVpxDec.cpp
++++ b/media/codec2/components/vpx/C2SoftVpxDec.cpp
+@@ -487,6 +487,10 @@ status_t C2SoftVpxDec::initDecoder() {
+     }
+ 
+     if (mMode == MODE_VP9) {
++        // Threads also share rows: streams up to 480p have only one tile column.
++        if (vpx_codec_control(mCodecCtx, VP9D_SET_ROW_MT, 1) != VPX_CODEC_OK) {
++            ALOGW("VP9D_SET_ROW_MT failed");
++        }
+         using namespace std::string_literals;
+         for (int i = 0; i < mCoreCount; ++i) {
+             sp<ConverterThread> thread(new ConverterThread(mQueue));
+diff --git a/services/mediacodec/main_swcodecservice.cpp b/services/mediacodec/main_swcodecservice.cpp
+index 9aa5d3d..78becbb 100644
+--- a/services/mediacodec/main_swcodecservice.cpp
++++ b/services/mediacodec/main_swcodecservice.cpp
+@@ -16,6 +16,7 @@
+ */
+ 
+ #include <android-base/logging.h>
++#include <malloc.h>
+ 
+ // from LOCAL_C_INCLUDES
+ #include "minijail.h"
+@@ -37,6 +38,11 @@ int main(int argc __unused, char** argv)
+ {
+     LOG(INFO) << "media swcodec service starting";
+     signal(SIGPIPE, SIG_IGN);
++    // The codecs allocate and free their per-frame buffers all the time.
++    // With the native default decay time of 0, every free() of a large
++    // buffer goes back to the kernel at once and the next malloc() maps
++    // and zeroes it again. Keep freed memory for a second, as apps do.
++    mallopt(M_DECAY_TIME, 1);
+     SetUpMinijail(kSystemSeccompPolicyPath, kVendorSeccompPolicyPath);
+     strcpy(argv[0], "media.swcodec");
+ 

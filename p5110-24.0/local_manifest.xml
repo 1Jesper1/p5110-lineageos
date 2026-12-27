@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Copy to .repo/local_manifests/p5110.xml, then repo sync. -->
+<manifest>
+  <remote name="p5110" fetch="https://github.com/1Jesper1/" />
+  <project path="device/samsung/espressowifi" remote="p5110" name="android_device_samsung_espressowifi" revision="lineage-24.0-p5110" />
+  <project path="device/samsung/espresso-common" remote="p5110" name="android_device_samsung_espresso-common" revision="lineage-24.0-p5110" />
+  <project path="kernel/samsung/p5110" remote="p5110" name="linux" revision="lineage-24.0-p5110" clone-depth="1" />
+  <!-- only its apps/ folder is used (F-Droid, VLC and others, fetched by apps/fetch.sh) -->
+  <project path="device/samsung/lt02wifi" remote="p5110" name="android_device_samsung_lt02wifi_goyawifi" revision="lineage-24.0" />
+  <project path="hardware/ti/omap4" remote="github" name="LineageOS/android_hardware_ti_omap4" revision="d31d876e0e46776d7e6ffba56b802e2be25c5805" />
+</manifest>

@@ -1,0 +1,187 @@
+From abc766b788583b1020b8b3ba0876802db21a56c6 Mon Sep 17 00:00:00 2001
+From: lt02-port <lt02-port@localhost>
+Date: Sat, 12 Dec 2026 15:19:11 +0100
+Subject: [PATCH 1/2] Jelly: prefer H.264 for streaming players, software
+ fallback
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Change-Id: I58fd1defd0d2d042275bc8337a7857d52fe9ff92
+---
+ app/Android.bp                                |  1 +
+ app/build.gradle.kts                          |  1 +
+ app/src/main/assets/h264ify.js                | 72 +++++++++++++++++++
+ .../org/lineageos/jelly/webview/WebViewExt.kt | 13 ++++
+ gradle/libs.versions.toml                     |  2 +
+ 5 files changed, 89 insertions(+)
+ create mode 100755 app/src/main/assets/h264ify.js
+
+diff --git a/app/Android.bp b/app/Android.bp
+index 1500f12..2fdae5b 100644
+--- a/app/Android.bp
++++ b/app/Android.bp
+@@ -48,6 +48,7 @@ android_app {
+         "androidx.sqlite_sqlite",
+         "androidx.sqlite_sqlite-framework",
+         "androidx.transition_transition",
++        "androidx.webkit_webkit",
+         "com.google.android.material_material",
+         "kotlin-stdlib",
+         "kotlinx-coroutines-android",
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index 5288135..65d3654 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -77,6 +77,7 @@ dependencies {
+     implementation(libs.androidx.room.ktx)
+     implementation(libs.androidx.room.runtime)
+     implementation(libs.androidx.transition)
++    implementation(libs.androidx.webkit)
+     implementation(libs.material)
+     implementation(libs.kotlinx.coroutines.android)
+     implementation(libs.kotlinx.coroutines.core)
+diff --git a/app/src/main/assets/h264ify.js b/app/src/main/assets/h264ify.js
+new file mode 100755
+index 0000000..efacd75
+--- /dev/null
++++ b/app/src/main/assets/h264ify.js
+@@ -0,0 +1,72 @@
++// lt02 h264ify: make streaming players pick H.264 (avc1, <= 720p30) instead of VP8/VP9/AV1.
++// The T210 decodes H.264 up to 720p in hardware (CODA7542); everything else is software on 2 A9 cores.
++// Runs at document start in all frames (Jelly: WebViewCompat.addDocumentStartJavaScript).
++(function () {
++  'use strict';
++  if (window.__lt02h264ify) return;
++  // Software fallback: set after a page turned out to have no H.264; lasts for this tab and site.
++  var OFF = '__lt02h264off';
++  try { if (sessionStorage.getItem(OFF)) return; } catch (e) {}
++  var okAvc = false, timer = 0;
++  function accepted(type, ok) { if (ok && /avc[13]/i.test(type)) okAvc = true; return ok; }
++  // Rejected something, no H.264 accepted within 3 s and the video has not loaded: reload once without us.
++  function watch() {
++    if (timer) return;
++    timer = setTimeout(function () {
++      var v = document.querySelector('video');
++      if (okAvc || !v || v.readyState !== 0) { timer = 0; return; }
++      try { sessionStorage.setItem(OFF, '1'); location.reload(); } catch (e) {}
++    }, 3000);
++  }
++  var MAX_PIXELS = 1280 * 720, MAX_FPS = 30, MAX_AVC_LEVEL = 0x1f; // level 3.1 = 720p30
++  var stats = { blocked: 0, last: '' };
++  Object.defineProperty(window, '__lt02h264ify', { value: stats });
++
++  function num(t, key) {
++    var m = new RegExp('[;\\s]' + key + '\\s*=\\s*"?([0-9.]+)').exec(t);
++    return m ? parseFloat(m[1]) : 0;
++  }
++
++  // true = report "not supported". w/h/fps come from MediaCapabilities or the type string's parameters.
++  function reject(type, w, h, fps) {
++    if (typeof type !== 'string') return false;
++    var t = type.toLowerCase();
++    if (/^\s*audio\//.test(t)) return false;              // Opus/AAC audio stays allowed
++    var bad = /(^|[^a-z0-9])(vp0?8|vp0?9|av0?1|hev1|hvc1|dvh1|dvhe)([^a-z0-9]|$)/.test(t) ||
++              (/^\s*video\/webm/.test(t) && !/codecs/.test(t));
++    if (!bad) {
++      var m = /avc[13]\.([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})/.exec(t);
++      if (m && parseInt(m[3], 16) > MAX_AVC_LEVEL) bad = true;
++      w = w || num(t, 'width'); h = h || num(t, 'height'); fps = fps || num(t, 'framerate');
++      if (w && h && w * h > MAX_PIXELS) bad = true;
++      if (fps > MAX_FPS + 0.5) bad = true;
++    }
++    if (bad) { stats.blocked++; stats.last = type; watch(); }
++    return bad;
++  }
++
++  function wrapIsTypeSupported(ctor) {
++    if (!ctor || typeof ctor.isTypeSupported !== 'function') return;
++    var orig = ctor.isTypeSupported;
++    ctor.isTypeSupported = function (type) {
++      return reject(type) ? false : accepted(type, orig.call(this, type));
++    };
++  }
++  wrapIsTypeSupported(window.MediaSource);
++  wrapIsTypeSupported(window.ManagedMediaSource);
++  wrapIsTypeSupported(window.WebKitMediaSource);
++
++  var mc = navigator.mediaCapabilities;
++  if (mc && typeof mc.decodingInfo === 'function') {
++    var origInfo = mc.decodingInfo;
++    mc.decodingInfo = function (config) {
++      var v = config && config.video;
++      if (v && reject(v.contentType, v.width, v.height, v.framerate)) {
++        return Promise.resolve({ supported: false, smooth: false, powerEfficient: false,
++                                 keySystemAccess: null, configuration: config });
++      }
++      if (v) accepted(v.contentType, true);
++      return origInfo.apply(this, arguments);
++    };
++  }
++})();
+diff --git a/app/src/main/java/org/lineageos/jelly/webview/WebViewExt.kt b/app/src/main/java/org/lineageos/jelly/webview/WebViewExt.kt
+index 4256fd8..ac4c929 100644
+--- a/app/src/main/java/org/lineageos/jelly/webview/WebViewExt.kt
++++ b/app/src/main/java/org/lineageos/jelly/webview/WebViewExt.kt
+@@ -14,6 +14,8 @@ import android.util.Log
+ import android.view.View
+ import android.webkit.WebView
+ import androidx.constraintlayout.widget.ConstraintLayout
++import androidx.webkit.WebViewCompat
++import androidx.webkit.WebViewFeature
+ import org.lineageos.jelly.R
+ import org.lineageos.jelly.js.JsManifest
+ import org.lineageos.jelly.js.JsMediaSession
+@@ -22,6 +24,7 @@ import org.lineageos.jelly.js.JsSyncUrl
+ import org.lineageos.jelly.shortcut.BackgroundShortcut
+ import org.lineageos.jelly.shortcut.BackgroundShortcutService
+ import org.lineageos.jelly.ui.UrlBarLayout
++import org.lineageos.jelly.utils.AssetLoader
+ import org.lineageos.jelly.utils.SharedPreferencesExt
+ import org.lineageos.jelly.utils.UrlUtils
+ import java.util.regex.Pattern
+@@ -148,6 +151,14 @@ class WebViewExt @JvmOverloads constructor(
+                 JsShare(activity),
+                 JsShare.INTERFACE
+             )
++            // lt02: only H.264 <= 720p is hardware decoded; keep streaming players off VP8/VP9/AV1.
++            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
++                WebViewCompat.addDocumentStartJavaScript(
++                    this,
++                    AssetLoader.loadAsset(context.resources, H264IFY_SCRIPT),
++                    H264IFY_ORIGINS
++                )
++            }
+         }
+     }
+ 
+@@ -216,6 +227,8 @@ class WebViewExt @JvmOverloads constructor(
+         private const val DESKTOP_USER_AGENT_FALLBACK =
+             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+         private const val HEADER_DNT = "DNT"
++        private const val H264IFY_SCRIPT = "h264ify.js"
++        private val H264IFY_ORIGINS = setOf("*")
+ 
+         fun newInstance(
+             context: Context,
+diff --git a/gradle/libs.versions.toml b/gradle/libs.versions.toml
+index 8b2a9aa..474d8af 100644
+--- a/gradle/libs.versions.toml
++++ b/gradle/libs.versions.toml
+@@ -17,6 +17,7 @@ preference = "1.2.0"
+ recyclerview = "1.3.0"
+ room = "2.8.0"
+ transition = "1.4.1"
++webkit = "1.12.0-alpha02"
+ generateBp = "+"
+ 
+ [libraries]
+@@ -31,6 +32,7 @@ androidx-room-runtime = { group = "androidx.room", name = "room-runtime", versio
+ androidx-room-compiler = { group = "androidx.room", name = "room-compiler", version.ref = "room" }
+ androidx-room-ktx = { group = "androidx.room", name = "room-ktx", version.ref = "room" }
+ androidx-transition = { group = "androidx.transition", name = "transition", version.ref = "transition" }
++androidx-webkit = { group = "androidx.webkit", name = "webkit", version.ref = "webkit" }
+ kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "kotlinx-coroutines" }
+ kotlinx-coroutines-core = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-core", version.ref = "kotlinx-coroutines" }
+ material = { group = "com.google.android.material", name = "material", version.ref = "material" }
+-- 
+2.25.1
+

@@ -1,0 +1,65 @@
+From dd11309c559499a63fbc8d1d5ae1fc7d741f691d Mon Sep 17 00:00:00 2001
+From: lt02-port <lt02-port@localhost>
+Date: Sat, 19 Dec 2026 21:56:58 +0100
+Subject: [PATCH 2/3] P5110 DEBUG (temporary): log JIT lookup errors to logcat
+ (tag P5110JIT)
+
+Change-Id: Ie10d4a2a63068f721f64f73fbd2d46263b777b5d
+---
+ src/Reactor/LLVMJIT.cpp | 19 +++++++++++++++++--
+ 1 file changed, 17 insertions(+), 2 deletions(-)
+
+diff --git a/src/Reactor/LLVMJIT.cpp b/src/Reactor/LLVMJIT.cpp
+index 0bc0fa3..76cb932 100644
+--- a/src/Reactor/LLVMJIT.cpp
++++ b/src/Reactor/LLVMJIT.cpp
+@@ -106,6 +106,12 @@ using LLVMOptLevel = llvm::CodeGenOptLevel;
+ extern "C" void _chkstk();
+ #endif
+ 
++#ifdef __ANDROID__
++#	include <android/log.h>
++#	define P5110_JITLOG(...) __android_log_print(ANDROID_LOG_ERROR, "P5110JIT", __VA_ARGS__)
++#else
++#	define P5110_JITLOG(...)
++#endif
+ #ifdef __ARM_EABI__
+ extern "C" signed __aeabi_idivmod();
+ // CPUs without hardware divide (Cortex-A9) make LLVM emit these runtime calls.
+@@ -776,6 +782,7 @@ class ExternalSymbolGenerator : public llvm::orc::JITDylib::DefinitionGenerator
+ 			}
+ #endif
+ 
++			P5110_JITLOG("missing symbol %s", unmangled.str().c_str());
+ #if !defined(NDEBUG) || defined(DCHECK_ALWAYS_ON)
+ 			missing += (missing.empty() ? "'" : ", '") + unmangled.str() + "'";
+ #endif
+@@ -933,6 +940,10 @@ public:
+ 		llvm::orc::IRCompileLayer compileLayer(session, objectLayer, std::make_unique<llvm::orc::ConcurrentIRCompiler>(JITGlobals::get()->getTargetMachineBuilder()));
+ 		llvm::orc::JITDylib &dylib(Unwrap(session.createJITDylib("<routine>")));
+ 		dylib.addGenerator(std::make_unique<ExternalSymbolGenerator>());
++		session.setErrorReporter([](llvm::Error e) {
++			std::string why = llvm::toString(std::move(e));
++			P5110_JITLOG("session error: %s", why.c_str());
++		});
+ 
+ 		llvm::cantFail(compileLayer.add(dylib, llvm::orc::ThreadSafeModule(std::move(module), std::move(context))));
+ 
+@@ -944,8 +955,12 @@ public:
+ 			// This is where the actual compilation happens.
+ 			auto symbol = session.lookup({ &dylib }, functionNames[i]);
+ 
+-			ASSERT_MSG(symbol, "Failed to lookup address of routine function %d: %s",
+-			           (int)i, llvm::toString(symbol.takeError()).c_str());
++			if(!symbol)
++			{
++				std::string why = llvm::toString(symbol.takeError());
++				P5110_JITLOG("lookup of routine %d failed: %s", (int)i, why.c_str());
++				abort();
++			}
+ 
+ 			if(fatalCompileIssue)
+ 			{
+-- 
+2.25.1
+

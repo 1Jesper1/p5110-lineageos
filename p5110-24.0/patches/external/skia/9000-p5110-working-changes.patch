@@ -1,0 +1,276 @@
+diff --git a/src/gpu/ganesh/SurfaceDrawContext.cpp b/src/gpu/ganesh/SurfaceDrawContext.cpp
+index dc08078..941ed3e 100644
+--- a/src/gpu/ganesh/SurfaceDrawContext.cpp
++++ b/src/gpu/ganesh/SurfaceDrawContext.cpp
+@@ -75,6 +75,12 @@
+ #include "src/gpu/ganesh/geometry/GrQuad.h"
+ #include "src/gpu/ganesh/geometry/GrQuadUtils.h"
+ #include "src/gpu/ganesh/geometry/GrStyledShape.h"
++#ifdef SK_BUILD_FOR_ANDROID_FRAMEWORK
++#include <sys/system_properties.h>
++#include <algorithm>
++#include <cmath>
++#include <cstring>
++#endif
+ #include "src/gpu/ganesh/ops/AtlasTextOp.h"
+ #include "src/gpu/ganesh/ops/ClearOp.h"
+ #include "src/gpu/ganesh/ops/DrawAtlasOp.h"
+@@ -1000,6 +1006,121 @@ void SurfaceDrawContext::drawAtlas(const GrClip* clip,
+ 
+ ///////////////////////////////////////////////////////////////////////////////
+ 
++#ifdef SK_BUILD_FOR_ANDROID_FRAMEWORK
++// Tile-based deferred GPUs (PowerVR SGX): a round rect op runs its coverage shader, blended, on every
++// pixel. For a large opaque solid fill, draw the inside as unblended non-AA rects and only the four
++// corners as a small mesh with a one pixel alpha ramp (no scissor, no coverage shader).
++static bool split_rrect_enabled() {
++    static const bool enabled = [] {
++        char v[PROP_VALUE_MAX] = {};
++        __system_property_get("debug.hwui.split_rrect", v);
++        return !strcmp(v, "true") || !strcmp(v, "1");
++    }();
++    return enabled;
++}
++
++// Fills 'cells' (space outside each corner cell is covered by rects) and returns the corner mesh.
++static sk_sp<SkVertices> make_corner_mesh(const SkRect& r, const float radius[4],
++                                          const float cell[4], SkColor color) {
++    static constexpr int kSteps = 16, kPts = kSteps + 3;  // points per polyline
++    static constexpr int kVerts = 1 + 2 * kPts;           // per corner: hub, inner, outer
++    static constexpr int kIndices = 9 * (kPts - 1);
++    int corners = 0;
++    for (int c = 0; c < 4; ++c) corners += radius[c] > 0;
++    if (!corners) return nullptr;
++    SkVertices::Builder b(SkVertices::kTriangles_VertexMode, corners * kVerts, corners * kIndices,
++                          SkVertices::kHasColors_BuilderFlag);
++    if (!b.isValid()) return nullptr;
++    SkPoint* pos = b.positions();
++    SkColor* col = b.colors();
++    uint16_t* idx = b.indices();
++    int base = 0;
++    for (int c = 0; c < 4; ++c) {  // TL, TR, BR, BL
++        const float rad = radius[c];
++        if (rad <= 0) continue;
++        const float sx = (c == 0 || c == 3) ? 1.f : -1.f, sy = (c < 2) ? 1.f : -1.f;
++        const float x = sx > 0 ? r.fLeft : r.fRight, y = sy > 0 ? r.fTop : r.fBottom;
++        const float ox = x + sx * rad, oy = y + sy * rad, q = cell[c];
++        SkPoint* in = pos + base + 1;
++        SkPoint* out = in + kPts;
++        pos[base] = {x + sx * q, y + sy * q};
++        in[0] = {x + sx * .5f, y + sy * q};
++        out[0] = {x - sx * .5f, y + sy * q};
++        for (int i = 0; i <= kSteps; ++i) {
++            const float t = i * (SK_FloatPI / 2) / kSteps;
++            const float dx = -sx * std::cos(t), dy = -sy * std::sin(t);
++            in[i + 1] = {ox + dx * (rad - .5f), oy + dy * (rad - .5f)};
++            out[i + 1] = {ox + dx * (rad + .5f), oy + dy * (rad + .5f)};
++        }
++        in[kPts - 1] = {x + sx * q, y + sy * .5f};
++        out[kPts - 1] = {x + sx * q, y - sy * .5f};
++        for (int i = 0; i < 1 + kPts; ++i) col[base + i] = color;
++        for (int i = 0; i < kPts; ++i) col[base + 1 + kPts + i] = SkColorSetA(color, 0);
++        for (int i = 0; i + 1 < kPts; ++i) {
++            const uint16_t a = base + 1 + i, o = a + kPts;
++            const uint16_t tri[9] = {(uint16_t)base, a, (uint16_t)(a + 1),
++                                     a, o, (uint16_t)(o + 1),
++                                     a, (uint16_t)(o + 1), (uint16_t)(a + 1)};
++            memcpy(idx, tri, sizeof(tri));
++            idx += 9;
++        }
++        base += kVerts;
++    }
++    return b.detach();
++}
++
++bool SurfaceDrawContext::drawSplitRRect(const GrClip* clip, GrPaint& paint, GrAA aa,
++                                        const SkMatrix& viewMatrix, const SkRRect& rrect,
++                                        const GrStyle& style) {
++    if (!split_rrect_enabled() || aa != GrAA::kYes || !style.isSimpleFill() ||
++        this->chooseAAType(aa) != GrAAType::kCoverage || fCanUseDynamicMSAA ||
++        paint.hasColorFragmentProcessor() || paint.hasCoverageFragmentProcessor() ||
++        paint.getXPFactory() || paint.getColor4f().fA < 1.f || !viewMatrix.isTranslate()) {
++        return false;
++    }
++    // The inner rects have hard edges: only exact when every edge is on a pixel boundary.
++    const SkRect r = rrect.rect();
++    const SkRect dev = r.makeOffset(viewMatrix.getTranslateX(), viewMatrix.getTranslateY());
++    if (dev != SkRect::Make(dev.round()) || r != SkRect::Make(r.round()) ||
++        r.width() * r.height() < 40000) {
++        return false;
++    }
++    float radius[4], cell[4];
++    for (int c = 0; c < 4; ++c) {
++        const SkVector v = rrect.radii(static_cast<SkRRect::Corner>(c));
++        if (v.fX != v.fY || (v.fX > 0 && v.fX < 2) || v.fX > 512) return false;
++        radius[c] = v.fX;
++        cell[c] = std::ceil(v.fX);
++    }
++    const float top = std::max(cell[0], cell[1]), bottom = std::max(cell[2], cell[3]);
++    if (cell[0] + cell[1] > r.width() || cell[3] + cell[2] > r.width() ||
++        top + bottom > r.height()) {
++        return false;
++    }
++    const float l = r.fLeft, t = r.fTop, rt = r.fRight, bt = r.fBottom;
++    const SkRect pieces[] = {
++            {l, t + top, rt, bt - bottom},
++            {l + cell[0], t, rt - cell[1], t + top},
++            {l, t + cell[0], l + cell[0], t + top},
++            {rt - cell[1], t + cell[1], rt, t + top},
++            {l + cell[3], bt - bottom, rt - cell[2], bt},
++            {l, bt - bottom, l + cell[3], bt - cell[3]},
++            {rt - cell[2], bt - bottom, rt, bt - cell[2]}};
++    const SkColor color = paint.getColor4f().unpremul().toSkColor();
++    sk_sp<SkVertices> mesh = make_corner_mesh(r, radius, cell, color);
++    for (const SkRect& piece : pieces) {
++        if (piece.fLeft < piece.fRight && piece.fTop < piece.fBottom) {
++            this->drawRect(clip, GrPaint::Clone(paint), GrAA::kNo, viewMatrix, piece);
++        }
++    }
++    if (mesh) {
++        // Vertex colors are already in the destination color space.
++        this->drawVertices(clip, std::move(paint), viewMatrix, std::move(mesh), nullptr, true);
++    }
++    return true;
++}
++#endif
++
+ void SurfaceDrawContext::drawRRect(const GrClip* origClip,
+                                    GrPaint&& paint,
+                                    GrAA aa,
+@@ -1055,6 +1176,9 @@ void SurfaceDrawContext::drawRRect(const GrClip* origClip,
+                 SkUNREACHABLE;
+         }
+     }
++    if (this->drawSplitRRect(clip, paint, aa, viewMatrix, rrect, style)) {
++        return;
++    }
+ #endif
+ 
+     GrAAType aaType = this->chooseAAType(aa);
+diff --git a/src/gpu/ganesh/SurfaceDrawContext.h b/src/gpu/ganesh/SurfaceDrawContext.h
+index 240d6be..3db6191 100644
+--- a/src/gpu/ganesh/SurfaceDrawContext.h
++++ b/src/gpu/ganesh/SurfaceDrawContext.h
+@@ -641,6 +641,11 @@ public:
+                          const SkStrokeRec&);
+ 
+ private:
++#ifdef SK_BUILD_FOR_ANDROID_FRAMEWORK
++    // debug.hwui.split_rrect: returns false (paint untouched) if the draw does not qualify.
++    bool drawSplitRRect(const GrClip*, GrPaint&, GrAA, const SkMatrix&, const SkRRect&,
++                        const GrStyle&);
++#endif
+     enum class QuadOptimization;
+ 
+     void willReplaceOpsTask(OpsTask* prevTask, OpsTask* nextTask) override;
+diff --git a/src/gpu/ganesh/gl/GrGLGpu.cpp b/src/gpu/ganesh/gl/GrGLGpu.cpp
+index a080eec..f5b1cb3 100644
+--- a/src/gpu/ganesh/gl/GrGLGpu.cpp
++++ b/src/gpu/ganesh/gl/GrGLGpu.cpp
+@@ -6,6 +6,13 @@
+  */
+ 
+ #include "src/gpu/ganesh/gl/GrGLGpu.h"
++#ifdef SK_BUILD_FOR_ANDROID_FRAMEWORK
++#include <android/log.h>
++#include <dlfcn.h>
++#include <sys/system_properties.h>
++#include <algorithm>
++#include <cstring>
++#endif
+ 
+ #include "include/core/SkAlphaType.h"
+ #include "include/core/SkColor.h"
+@@ -2023,16 +2030,61 @@ sk_sp<GrGpuBuffer> GrGLGpu::onCreateBuffer(size_t size,
+     return GrGLBuffer::Make(this, size, intendedType, accessPattern);
+ }
+ 
++#ifdef SK_BUILD_FOR_ANDROID_FRAMEWORK
++// debug.hwui.count_scissor=true: per EGL draw surface, log the worst submit of every 120.
++namespace {
++struct ScissorCount { int binds, scissored, rects, toggles; };
++thread_local ScissorCount gScissor;
++bool count_scissor() {
++    static const bool enabled = [] {
++        char v[PROP_VALUE_MAX] = {};
++        __system_property_get("debug.hwui.count_scissor", v);
++        return !strcmp(v, "true") || !strcmp(v, "1");
++    }();
++    return enabled;
++}
++void count_scissor_submit() {
++    using GetSurface = void* (*)(int);
++    static const auto getSurface =
++            reinterpret_cast<GetSurface>(dlsym(RTLD_DEFAULT, "eglGetCurrentSurface"));
++    struct Surface { void* id; int submits; ScissorCount max; };
++    thread_local Surface surfaces[8];
++    thread_local int next = 0;
++    void* id = getSurface ? getSurface(0x3059 /* EGL_DRAW */) : nullptr;
++    Surface* s = nullptr;
++    for (Surface& e : surfaces) if (e.id == id && e.submits) s = &e;
++    if (!s) { s = &surfaces[next++ % 8]; *s = {id, 0, {}}; }
++    s->max.binds = std::max(s->max.binds, gScissor.binds);
++    s->max.scissored = std::max(s->max.scissored, gScissor.scissored);
++    s->max.rects = std::max(s->max.rects, gScissor.rects);
++    s->max.toggles = std::max(s->max.toggles, gScissor.toggles);
++    gScissor = {};
++    if (++s->submits >= 120) {
++        __android_log_print(ANDROID_LOG_INFO, "ScissorCount",
++                            "surface %p max/submit: binds=%d scissored=%d rects=%d toggles=%d",
++                            id, s->max.binds, s->max.scissored, s->max.rects, s->max.toggles);
++        *s = {id, 0, {}};
++    }
++}
++}  // namespace
++#endif
++
+ void GrGLGpu::flushScissorTest(GrScissorTest scissorTest) {
+     if (GrScissorTest::kEnabled == scissorTest) {
+         if (kYes_TriState != fHWScissorSettings.fEnabled) {
+             GL_CALL(Enable(GR_GL_SCISSOR_TEST));
+             fHWScissorSettings.fEnabled = kYes_TriState;
++#ifdef SK_BUILD_FOR_ANDROID_FRAMEWORK
++            ++gScissor.toggles;
++#endif
+         }
+     } else {
+         if (kNo_TriState != fHWScissorSettings.fEnabled) {
+             GL_CALL(Disable(GR_GL_SCISSOR_TEST));
+             fHWScissorSettings.fEnabled = kNo_TriState;
++#ifdef SK_BUILD_FOR_ANDROID_FRAMEWORK
++            ++gScissor.toggles;
++#endif
+         }
+     }
+ }
+@@ -2044,6 +2096,9 @@ void GrGLGpu::flushScissorRect(const SkIRect& scissor, int rtHeight, GrSurfaceOr
+         GL_CALL(Scissor(nativeScissor.fX, nativeScissor.fY, nativeScissor.fWidth,
+                         nativeScissor.fHeight));
+         fHWScissorSettings.fRect = nativeScissor;
++#ifdef SK_BUILD_FOR_ANDROID_FRAMEWORK
++        ++gScissor.rects;
++#endif
+     }
+ }
+ 
+@@ -2126,6 +2181,10 @@ bool GrGLGpu::flushGLState(GrRenderTarget* renderTarget, bool useMultisampleFBO,
+     }
+     this->flushStencil(stencil, programInfo.origin());
+     this->flushScissorTest(GrScissorTest(programInfo.pipeline().isScissorTestEnabled()));
++#ifdef SK_BUILD_FOR_ANDROID_FRAMEWORK
++    ++gScissor.binds;
++    gScissor.scissored += programInfo.pipeline().isScissorTestEnabled();
++#endif
+     this->flushWindowRectangles(programInfo.pipeline().getWindowRectsState(),
+                                 glRT, programInfo.origin());
+     this->flushConservativeRasterState(programInfo.pipeline().usesConservativeRaster());
+@@ -4330,6 +4389,9 @@ void GrGLGpu::prepareSurfacesForBackendAccessAndStateUpdates(
+ }
+ 
+ bool GrGLGpu::onSubmitToGpu(const GrSubmitInfo& info) {
++#ifdef SK_BUILD_FOR_ANDROID_FRAMEWORK
++    if (count_scissor()) count_scissor_submit();
++#endif
+     if (info.fSync == GrSyncCpu::kYes ||
+         (!fFinishCallbacks.empty() && !this->glCaps().fenceSyncSupport())) {
+         this->finishOutstandingGpuWork();

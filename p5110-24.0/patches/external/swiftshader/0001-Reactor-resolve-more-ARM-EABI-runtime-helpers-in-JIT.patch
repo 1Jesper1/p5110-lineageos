@@ -1,0 +1,91 @@
+From 8b18f1c72c2d00836deab20218caecadc8418a18 Mon Sep 17 00:00:00 2001
+From: lt02-port <lt02-port@localhost>
+Date: Sat, 19 Dec 2026 21:40:45 +0100
+Subject: [PATCH 1/3] Reactor: resolve more ARM EABI runtime helpers in JIT
+ code
+
+Cortex-A9 has no integer divide, so LLVM calls __aeabi_uidiv etc. Only
+__aeabi_idivmod was registered; the lookup failed and release builds jumped
+to a garbage address (SIGSEGV in surfaceflinger on P5110).
+
+Change-Id: If821f2024bf962610a55d15b2d4215c11c71459b
+---
+ src/Reactor/LLVMJIT.cpp | 55 +++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 55 insertions(+)
+
+diff --git a/src/Reactor/LLVMJIT.cpp b/src/Reactor/LLVMJIT.cpp
+index 6db6ca1..0bc0fa3 100644
+--- a/src/Reactor/LLVMJIT.cpp
++++ b/src/Reactor/LLVMJIT.cpp
+@@ -108,6 +108,34 @@ extern "C" void _chkstk();
+ 
+ #ifdef __ARM_EABI__
+ extern "C" signed __aeabi_idivmod();
++// CPUs without hardware divide (Cortex-A9) make LLVM emit these runtime calls.
++extern "C" void __aeabi_idiv();
++extern "C" void __aeabi_uidiv();
++extern "C" void __aeabi_uidivmod();
++extern "C" void __aeabi_ldivmod();
++extern "C" void __aeabi_uldivmod();
++extern "C" void __aeabi_memcpy();
++extern "C" void __aeabi_memcpy4();
++extern "C" void __aeabi_memcpy8();
++extern "C" void __aeabi_memmove();
++extern "C" void __aeabi_memmove4();
++extern "C" void __aeabi_memmove8();
++extern "C" void __aeabi_memset();
++extern "C" void __aeabi_memset4();
++extern "C" void __aeabi_memset8();
++extern "C" void __aeabi_memclr();
++extern "C" void __aeabi_memclr4();
++extern "C" void __aeabi_memclr8();
++extern "C" void __aeabi_d2lz();
++extern "C" void __aeabi_d2ulz();
++extern "C" void __aeabi_f2lz();
++extern "C" void __aeabi_f2ulz();
++extern "C" void __aeabi_l2d();
++extern "C" void __aeabi_l2f();
++extern "C" void __aeabi_ul2d();
++extern "C" void __aeabi_ul2f();
++extern "C" void __gnu_h2f_ieee();
++extern "C" void __gnu_f2h_ieee();
+ #endif
+ 
+ #if __has_feature(memory_sanitizer)
+@@ -614,6 +642,33 @@ class ExternalSymbolGenerator : public llvm::orc::JITDylib::DefinitionGenerator
+ 
+ #ifdef __ARM_EABI__
+ 			functions.try_emplace("__aeabi_idivmod", reinterpret_cast<void *>(__aeabi_idivmod));
++			functions.try_emplace("__aeabi_idiv", reinterpret_cast<void *>(__aeabi_idiv));
++			functions.try_emplace("__aeabi_uidiv", reinterpret_cast<void *>(__aeabi_uidiv));
++			functions.try_emplace("__aeabi_uidivmod", reinterpret_cast<void *>(__aeabi_uidivmod));
++			functions.try_emplace("__aeabi_ldivmod", reinterpret_cast<void *>(__aeabi_ldivmod));
++			functions.try_emplace("__aeabi_uldivmod", reinterpret_cast<void *>(__aeabi_uldivmod));
++			functions.try_emplace("__aeabi_memcpy", reinterpret_cast<void *>(__aeabi_memcpy));
++			functions.try_emplace("__aeabi_memcpy4", reinterpret_cast<void *>(__aeabi_memcpy4));
++			functions.try_emplace("__aeabi_memcpy8", reinterpret_cast<void *>(__aeabi_memcpy8));
++			functions.try_emplace("__aeabi_memmove", reinterpret_cast<void *>(__aeabi_memmove));
++			functions.try_emplace("__aeabi_memmove4", reinterpret_cast<void *>(__aeabi_memmove4));
++			functions.try_emplace("__aeabi_memmove8", reinterpret_cast<void *>(__aeabi_memmove8));
++			functions.try_emplace("__aeabi_memset", reinterpret_cast<void *>(__aeabi_memset));
++			functions.try_emplace("__aeabi_memset4", reinterpret_cast<void *>(__aeabi_memset4));
++			functions.try_emplace("__aeabi_memset8", reinterpret_cast<void *>(__aeabi_memset8));
++			functions.try_emplace("__aeabi_memclr", reinterpret_cast<void *>(__aeabi_memclr));
++			functions.try_emplace("__aeabi_memclr4", reinterpret_cast<void *>(__aeabi_memclr4));
++			functions.try_emplace("__aeabi_memclr8", reinterpret_cast<void *>(__aeabi_memclr8));
++			functions.try_emplace("__aeabi_d2lz", reinterpret_cast<void *>(__aeabi_d2lz));
++			functions.try_emplace("__aeabi_d2ulz", reinterpret_cast<void *>(__aeabi_d2ulz));
++			functions.try_emplace("__aeabi_f2lz", reinterpret_cast<void *>(__aeabi_f2lz));
++			functions.try_emplace("__aeabi_f2ulz", reinterpret_cast<void *>(__aeabi_f2ulz));
++			functions.try_emplace("__aeabi_l2d", reinterpret_cast<void *>(__aeabi_l2d));
++			functions.try_emplace("__aeabi_l2f", reinterpret_cast<void *>(__aeabi_l2f));
++			functions.try_emplace("__aeabi_ul2d", reinterpret_cast<void *>(__aeabi_ul2d));
++			functions.try_emplace("__aeabi_ul2f", reinterpret_cast<void *>(__aeabi_ul2f));
++			functions.try_emplace("__gnu_h2f_ieee", reinterpret_cast<void *>(__gnu_h2f_ieee));
++			functions.try_emplace("__gnu_f2h_ieee", reinterpret_cast<void *>(__gnu_f2h_ieee));
+ #endif
+ #ifdef __ANDROID__
+ 			functions.try_emplace("aeabi_unwind_cpp_pr0", reinterpret_cast<void *>(neverCalled));
+-- 
+2.25.1
+
