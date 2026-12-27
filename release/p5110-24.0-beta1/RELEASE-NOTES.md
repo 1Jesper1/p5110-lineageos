@@ -49,7 +49,10 @@ Android 17 on a 2012 tablet: Linux 6.12 kernel, the original PowerVR SGX540 grap
 See INSTALL.md.
 
 ## Sources
-Kernel, device tree, patches and build notes: links follow. The kernel is GPL-2.0.
+- Kernel (GPL-2.0): https://github.com/1Jesper1/linux/tree/lineage-24.0-p5110
+- Device tree: https://github.com/1Jesper1/android_device_samsung_espressowifi/tree/lineage-24.0-p5110
+- Shared device tree: https://github.com/1Jesper1/android_device_samsung_espresso-common/tree/lineage-24.0-p5110
+- Patches, build notes and installer: https://github.com/1Jesper1/p5110-lineageos
 
 ## Credits
 - **LineageOS**, the Android Open Source Project and the Linux kernel developers
@@ -58,5 +61,8 @@ Kernel, device tree, patches and build notes: links follow. The kernel is GPL-2.
 - **rINanDO** and **Dominggoes Isakh**: Galaxy S2 port and memory patches for Android 17
 - **Texas Instruments** and **Imagination Technologies**: GPL/MIT kernel driver sources
 - **topjohnwu**: Magisk; **TeamWin**: TWRP
+- **Claude!** - for LineageOS 24.0
+- From the Galaxy Tab 3 Lite (SM-T110) community: **@run4r.ses** and **@jakaco2**; **@notnoelchannel** - for the thread
+- **samsung-goya** and **T110-android**: the base trees and kernel sources behind my SM-T210 and SM-T110 ports, which parts of this ROM come from
 - My own **lt02wifi (SM-T210)** and **goyawifi (SM-T110)** ports: sensors, video parser, Android patches, reboot fix, app selection
 - The closed driver and firmware files belong to Samsung, Texas Instruments, Imagination Technologies and Broadcom; they are only in the ROM zip, not in the sources
