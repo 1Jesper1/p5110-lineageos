@@ -57,6 +57,8 @@ See INSTALL.md.
 ## Credits
 - **LineageOS**, the Android Open Source Project and the Linux kernel developers
 - **Andreas Blaesius** and the other espresso maintainers: the original Galaxy Tab 2 device trees
+- **Mithil Bavishi**: Galaxy Tab 2 support in the mainline Linux kernel (device trees), which our 6.12 kernel is based on
+- **Letux** (H. Nikolaus Schaller): the kernel tree we took the Galaxy Tab 2 support from
 - **openpvrsgx** and its contributors: the SGX kernel driver sources for newer kernels
 - **rINanDO** and **Dominggoes Isakh**: Galaxy S2 port and memory patches for Android 17
 - **Texas Instruments** and **Imagination Technologies**: GPL/MIT kernel driver sources
