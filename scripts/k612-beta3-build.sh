@@ -17,10 +17,14 @@ if [ "${1:-}" = kernel ]; then
   tr -d '\r' < $R/tools/bootlogo/logo_linux_clut224.ppm > $O/logo.ppm; cmp -s $O/logo.ppm drivers/video/logo/logo_linux_clut224.ppm || { cp $O/logo.ppm drivers/video/logo/logo_linux_clut224.ppm; echo "logo changed"; }
   grep -q "=\"$LOGO console" .config || { grep '^CONFIG_CMDLINE=' $A/.config > $O/cmdline; sed -i -e "/^CONFIG_CMDLINE=/{r $O/cmdline" -e 'd}' .config; }
   grep -q "$LOGO" .config || sed -i "s/^CONFIG_CMDLINE=\"/&$LOGO /" .config
+  # fbcon leaves the logo out when the message level is <= this limit, and ours is 4 (seen 12-28: no logo on the P5110)
+  sed -i 's/^CONFIG_CONSOLE_LOGLEVEL_QUIET=4$/CONFIG_CONSOLE_LOGLEVEL_QUIET=3/' .config
+  # no messages on the screen: even black on black they paint over the logo (seen 12-28). ttynull = /dev/console still works, ramoops still gets every message
+  sed -i -e '/^CONFIG_CMDLINE=/s/ console=tty0 / console=ttynull /' -e 's/^# CONFIG_NULL_TTY is not set$/CONFIG_NULL_TTY=y/' .config
   export LOCALVERSION="$(sed 's/^[0-9.]*//' $B/include/config/kernel.release)" # the installed modules check the release name
   nice make -j${J:-4} zImage $(for d in $DT; do echo ti/omap/omap4-samsung-$d.dtb; done) > $O/build.log 2>&1 || { echo FAILED; grep -nE "error|Error|undefined" $O/build.log | head; exit 1; }
   echo "compiled: $(grep -cE '^ +CC ' $O/build.log || true) C files, $(grep -cE '^ +DTC ' $O/build.log || true) device trees"
-  cmp include/config/kernel.release $B/include/config/kernel.release && [ "$(diff $A/.config <(sed "s/^\(CONFIG_CMDLINE=\"\)$LOGO /\1/" .config))" = "" ] && grep -q "$LOGO" .config && echo "release same, config same except the logo option" || { echo "RELEASE OR CONFIG DIFFERS"; exit 1; }
+  cmp include/config/kernel.release $B/include/config/kernel.release && [ "$(diff $A/.config <(sed "s/^\(CONFIG_CMDLINE=\"\)$LOGO /\1/; s/^CONFIG_CONSOLE_LOGLEVEL_QUIET=3$/CONFIG_CONSOLE_LOGLEVEL_QUIET=4/; /^CONFIG_CMDLINE=/s/console=ttynull /console=tty0 /; s/^CONFIG_NULL_TTY=y$/# CONFIG_NULL_TTY is not set/" .config))" = "" ] && grep -q "$LOGO" .config && grep -q '^CONFIG_CONSOLE_LOGLEVEL_QUIET=3$' .config && grep -q '^CONFIG_NULL_TTY=y$' .config && grep -q '^CONFIG_CMDLINE=.* console=ttynull ' .config && echo "release same, config same except the logo options" || { echo "RELEASE OR CONFIG DIFFERS"; exit 1; }
   cmp <(grep vmlinux Module.symvers | sort) <(grep vmlinux $B/Module.symvers | sort) && echo "symbol versions same: installed modules fit" || { echo "SYMBOL VERSIONS DIFFER"; exit 1; }
   # only the DDR line may differ, once, inside the eMMC node, on every model
   for d in $DT; do scripts/dtc/dtc -q -I dtb -O dts $A/$T/omap4-samsung-$d.dtb > $O/$d.old; scripts/dtc/dtc -q -I dtb -O dts $T/omap4-samsung-$d.dtb > $O/$d.new

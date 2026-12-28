@@ -1,6 +1,6 @@
 # [ROM][UNOFFICIAL][BETA 3] LineageOS 24.0 (Android 17) for Galaxy Tab 2 10.1 Wi-Fi (GT-P5110)
 
-One zip for the whole Galaxy Tab 2 family, but **only the GT-P5110 is a beta.** All results below come from one GT-P5110 (16 GB), with this zip installed through TWRP.
+One zip for the whole Galaxy Tab 2 family, but **only the GT-P5110 is a beta.** All results below come from one GT-P5110 (16 GB) that runs the same system and boot image as in this zip.
 
 **GT-P5113, GT-P5100, GT-P3110, GT-P3113 and GT-P3100 are test only:** this ROM has never run on a real tablet of these models. Read "The other models" in INSTALL.md first, above all about charging.
 
@@ -16,7 +16,7 @@ One zip for the whole Galaxy Tab 2 family, but **only the GT-P5110 is a beta.** 
 - **Launcher:** fixed a crash after locking and unlocking or changing the theme
 - **Blur effects**, for those who like them: Settings > Accessibility > Color & motion > turn "Reduce blur effects" off. It makes the notification shade clearly slower
 - **GT-P3110: the second microphone is now set up. Not tested, please report!**
-- **Boot logo** instead of the penguin
+- **Boot logo:** LineageOS logo with "Galaxy Tab 2" while the kernel starts
 - **Installer:** sideloading works now, about 20 minutes. If it breaks, start it again: it goes on where it stopped (tested on our tablet)
 
 ## What is it?
