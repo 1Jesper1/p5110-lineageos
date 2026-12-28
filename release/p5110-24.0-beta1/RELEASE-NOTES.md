@@ -29,6 +29,9 @@ Android 17 on a 2012 tablet: Linux 6.12 kernel, the original PowerVR SGX540 grap
 | VLC | set Audio output to OpenSL ES if the sound gets stuck |
 
 ## Does not work / known problems
+- **Built-in speaker silent and no cameras after a first installation:** two settings are missing in beta 1. With USB debugging, type on the computer: `adb root`, then `adb shell setprop persist.vendor.espresso.speaker_mute 0` and `adb shell setprop persist.vendor.p5110.camera 1`. Switch the tablet off and on. Fixed in the next version
+- The installer refuses tablets whose data partition has another size than ours, also some with 16 GB. Fixed in the next version
+- The battery can show "not charging" or "unknown" while it is charging
 - **Microphone: silent on our test tablet, probably a hardware fault** (also silent on older ROMs). The settings are the standard ones. **Please report if it works for you!**
 - 1080p video has not been tested properly yet; use 720p or lower
 - The tablet does not go into deep sleep, so the battery drains faster with the screen off

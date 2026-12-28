@@ -11,6 +11,7 @@ size() { blockdev --getsize64 "$1" 2>/dev/null || stat -Lc %s "$1"; }
 sum() { sha256sum | cut -c1-64; }
 val() { echo "$INFO" | grep "^$1=" | cut -d= -f2; }
 SAFE="Nothing was changed."
+[ -z "$P5110_TEST_BY" ] || sync() { :; } # self test on a PC: sync there also waits for the Windows share and can hang
 
 INFO=$(unzip -p "$ZIP" install.info) || die "cannot read the zip" "$SAFE"
 say "$(val name)"
@@ -20,25 +21,37 @@ case "$id" in 0|1) ;; *) die "this is not a 10-inch Galaxy Tab 2 (panel id: ${id
 grep -q 'androidboot.carrier=wifi-only' "$CMD" || die "this ROM is only for the Wi-Fi model GT-P5110" "$SAFE"
 [ "$(size $BY/FACTORYFS)" = "$(val system_part)" ] && [ "$(size $BY/KERNEL)" = "$(val boot_part)" ] || die "unexpected partition sizes" "$SAFE"
 D=$BY/DATAFS; TMP=${P5110_TEST_TMP:-/tmp}
-[ "$(size $D)" = "$(val data_part)" ] || die "the data partition has another size; this beta supports the 16 GB model only" "$SAFE"
+# The data partition fills the rest of the flash chip, so its size differs between 16 GB tablets. Take the largest layout that fits.
+# The numbers have more than 32 bits: compare in MB. A larger partition is fine, the rest stays unused.
+DS=$(size $D); DM=$(echo "$DS" | awk '{printf "%d", $1/1048576}'); [ "$DM" -lt 16000 ] || die "the data partition is $DM MB; this beta supports the 16 GB model only" "$SAFE"
+HAVE=$(dd if="$D" bs=1 skip=1024 count=124 2>/dev/null | sum)
+L=; KEEP=; for n in $(val layouts); do # largest first
+  [ "$(echo "$DS $(val size_$n)" | awk '{print ($1>=$2)}')" = 1 ] || continue
+  [ "$L" ] || L=$n; [ "$HAVE" = "$(val id_$n)" ] && KEEP=1; done
+[ "$L" ] || die "the data partition is only $DM MB, too small for this ROM. Please report this number" "$SAFE"
 ONLY=$(val only) # only=data: the small zip that just formats /data
-KEEP=; [ "$(dd if="$D" bs=1 skip=1024 count=124 2>/dev/null | sum)" = "$(val data_id)" ] && KEEP=1
-if [ -z "$KEEP" ] && [ "$ONLY" != data ]; then case "$(readlink -f "$ZIP")" in /data/*|/sdcard/*|/storage/emulated/*) die "/data must be formatted, but the zip is on it. First install the small format zip, then copy this zip again" "$SAFE";; esac; fi
+if [ -z "$KEEP" ] && [ "$ONLY" != data ]; then case "$(readlink -f "$ZIP")" in /data/*|/sdcard/*|/storage/emulated/*) die "/data must be formatted, but this zip is stored on it. Use a microSD card, or: 1. install the small format-data zip, 2. Reboot > Recovery, 3. copy this zip again and install it" "$SAFE";; esac; fi
 
 [ "$ONLY" = data ] && [ "$KEEP" ] && { say "/data already has the right format, nothing to do. $SAFE"; exit 0; }
 [ "$ONLY" ] || say "Checking the zip (about a minute)..."
 [ "$ONLY" ] || [ "$(unzip -p "$ZIP" boot.img | sum)" = "$(val boot_sha)" ] || die "boot image is damaged, copy the zip again" "$SAFE"
 [ "$ONLY" ] || [ "$(unzip -p "$ZIP" system.img | sum)" = "$(val system_sha)" ] || die "system image is damaged, copy the zip again" "$SAFE"
+mounted() { awk -v a="$(readlink -f "$1")" -v b="$1" '$1==a || $1==b {f=1} END {exit !f}' /proc/mounts; }
 free() { # device: unmount it everywhere, also mounts on top of each other
   for i in 1 2 3; do for m in $(awk -v a="$(readlink -f "$1")" -v b="$1" '$1==a || $1==b {print $2}' /proc/mounts); do umount "$m" 2>/dev/null; done; done
-  ! awk -v a="$(readlink -f "$1")" -v b="$1" '$1==a || $1==b {f=1} END {exit !f}' /proc/mounts; }
+  mounted "$1" || return 0
+  # Still in use, for example by TWRP reading a zip on it: make it read-only first, so the old file system can never write again, then detach it.
+  for m in $(awk -v a="$(readlink -f "$1")" -v b="$1" '$1==a || $1==b {print $2}' /proc/mounts); do mount -o remount,ro "$m" 2>/dev/null; done; sync
+  awk -v a="$(readlink -f "$1")" -v b="$1" '($1==a || $1==b) && $4 !~ /^ro(,|$)/ {f=1} END {exit f}' /proc/mounts || return 1
+  for i in 1 2 3; do for m in $(awk -v a="$(readlink -f "$1")" -v b="$1" '$1==a || $1==b {print $2}' /proc/mounts); do umount -l "$m" 2>/dev/null; done; done
+  ! mounted "$1"; }
 if [ "$KEEP" ]; then say "/data already has the right format: your apps and files are kept."
 else
-  unzip -p "$ZIP" f2fs.map > $TMP/f2fs.map; unzip -p "$ZIP" f2fs.bin > $TMP/f2fs.bin
-  [ "$(sum < $TMP/f2fs.bin)" = "$(val data_sha)" ] && [ -s $TMP/f2fs.map ] || die "the data layout is damaged, copy the zip again" "$SAFE"
+  unzip -p "$ZIP" f2fs_$L.map > $TMP/f2fs.map; unzip -p "$ZIP" f2fs_$L.bin > $TMP/f2fs.bin
+  [ "$(sum < $TMP/f2fs.bin)" = "$(val sha_$L)" ] && [ -s $TMP/f2fs.map ] || die "the data layout is damaged, copy the zip again" "$SAFE"
   say "WARNING: /data will be formatted (F2FS)."; say "ALL apps, accounts, photos and files in internal storage will be ERASED."
   say "To stop: hold the power button NOW. Going on in ${P5110_TEST_WAIT:-20} seconds..."; sleep ${P5110_TEST_WAIT:-20}
-  free "$D" || die "cannot unmount /data, restart TWRP and try again" "$SAFE"
+  free "$D" || die "/data is in use and cannot be unmounted. Restart TWRP (Reboot > Recovery) and install before opening anything else" "$SAFE"
 fi
 dev=$(readlink -f $BY/FACTORYFS)
 for m in $(awk -v a="$dev" -v b="$BY/FACTORYFS" '$1==a || $1==b {print $2}' /proc/mounts); do umount "$m" || die "cannot unmount $m, restart TWRP and try again" "$SAFE"; done
@@ -58,7 +71,7 @@ if [ -z "$KEEP" ]; then
   free "$D" || die "cannot unmount /data" "$AGAIN"
   o=0; while read s n; do dd if=$TMP/f2fs.bin of="$D" bs=4096 skip=$o seek=$s count=$n conv=notrunc 2>/dev/null || die "formatting /data failed" "$AGAIN"; o=$((o+n)); done < $TMP/f2fs.map
   sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null
-  [ "$(while read s n; do dd if="$D" bs=4096 skip=$s count=$n 2>/dev/null; done < $TMP/f2fs.map | sum)" = "$(val data_sha)" ] || die "/data was not formatted correctly" "$AGAIN"
+  [ "$(while read s n; do dd if="$D" bs=4096 skip=$s count=$n 2>/dev/null; done < $TMP/f2fs.map | sum)" = "$(val sha_$L)" ] || die "/data was not formatted correctly" "$AGAIN"
   rm -f $TMP/f2fs.bin $TMP/f2fs.map
 fi
 if [ "$ONLY" ]; then say "Done. Restart TWRP (Reboot > Recovery), copy the ROM zip to internal storage and install it."; else say "Done, everything verified. You can restart now."; fi
