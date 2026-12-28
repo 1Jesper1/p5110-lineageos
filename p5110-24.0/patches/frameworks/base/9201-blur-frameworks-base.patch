@@ -1,0 +1,47 @@
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/BlurUtils.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/BlurUtils.kt
+@@ -248,7 +248,7 @@
+ 
+     private fun supportsBlursOnWindowsBase(): Boolean {
+         return CROSS_WINDOW_BLUR_SUPPORTED &&
+-            ActivityManager.isHighEndGfx() &&
++            // P5110: also on low-RAM devices, the user turns blur on or off in Settings
+             !SystemProperties.getBoolean("persist.sysui.disableBlur", false)
+     }
+ 
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/NotificationShadeDepthController.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/NotificationShadeDepthController.kt
+@@ -680,7 +680,11 @@
+         zoomOutCalculatedFromShadeRadius = zoomOutFromShadeRadius
+ 
+         // Do not blur or zoom out the wallpaper if the blurred wallpaper is not supported.
+-        if (!windowRootViewBlurInteractor.isBlurredWallpaperOnShadeSupported) {
++        // P5110: the blur switch in Settings also turns this on.
++        if (
++            !windowRootViewBlurInteractor.isBlurredWallpaperOnShadeSupported &&
++                !windowRootViewBlurInteractor.isBlurCurrentlySupported.value
++        ) {
+             return
+         }
+ 
+--- a/packages/SystemUI/src/com/android/systemui/window/data/repository/WindowRootViewBlurRepository.kt
++++ b/packages/SystemUI/src/com/android/systemui/window/data/repository/WindowRootViewBlurRepository.kt
+@@ -98,7 +98,7 @@
+     override var blurAppliedListener: BlurAppliedListener? = null
+ 
+     private fun isBlurAllowed(): Boolean {
+-        return ActivityManager.isHighEndGfx() && !isDisableBlurSysPropSet()
++        return !isDisableBlurSysPropSet()
+     }
+ 
+     companion object {
+--- a/services/core/java/com/android/server/wm/BlurController.java
++++ b/services/core/java/com/android/server/wm/BlurController.java
+@@ -145,6 +145,6 @@
+ 
+     private boolean getBlurDisabledSetting() {
+         return Settings.Global.getInt(mContext.getContentResolver(),
+-                Settings.Global.DISABLE_WINDOW_BLURS, 0) == 1;
++                Settings.Global.DISABLE_WINDOW_BLURS, 1 /* P5110: off until turned on */) == 1;
+     }
+ }

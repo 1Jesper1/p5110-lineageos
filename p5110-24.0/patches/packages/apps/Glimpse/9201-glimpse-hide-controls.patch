@@ -1,0 +1,113 @@
+--- a/app/src/main/java/org/lineageos/glimpse/ViewActivity.kt
++++ b/app/src/main/java/org/lineageos/glimpse/ViewActivity.kt
+@@ -11,9 +11,12 @@
+ import android.content.res.Configuration
+ import android.net.Uri
+ import android.os.Bundle
++import android.os.SystemClock
+ import android.provider.MediaStore
+ import android.util.Log
++import android.view.MotionEvent
+ import android.view.View
++import android.view.accessibility.AccessibilityManager
+ import android.widget.LinearLayout
+ import android.widget.Toast
+ import androidx.activity.enableEdgeToEdge
+@@ -33,8 +36,12 @@
+ import com.google.android.material.appbar.AppBarLayout
+ import com.google.android.material.appbar.MaterialToolbar
+ import com.google.android.material.button.MaterialButton
++import java.text.SimpleDateFormat
+ import kotlinx.coroutines.coroutineScope
++import kotlinx.coroutines.delay
++import kotlinx.coroutines.flow.MutableStateFlow
+ import kotlinx.coroutines.flow.collectLatest
++import kotlinx.coroutines.flow.combine
+ import kotlinx.coroutines.launch
+ import org.lineageos.glimpse.datasources.MediaError
+ import org.lineageos.glimpse.ext.buildEditIntent
+@@ -59,7 +66,6 @@
+ import org.lineageos.glimpse.viewmodels.IntentsViewModel
+ import org.lineageos.glimpse.viewmodels.IntentsViewModel.ParsedIntent
+ import org.lineageos.glimpse.viewmodels.LocalPlayerViewModel
+-import java.text.SimpleDateFormat
+ 
+ /**
+  * An activity used to view one or mode medias.
+@@ -177,6 +183,9 @@
+     // Permissions
+     private val permissionsChecker = PermissionsChecker(this, PermissionsUtils.mainPermissions)
+ 
++    // Time of the last touch, keeps the controls on screen while they are used
++    private val lastTouch = MutableStateFlow(0L)
++
+     override fun onCreate(savedInstanceState: Bundle?) {
+         super.onCreate(savedInstanceState)
+ 
+@@ -317,6 +326,11 @@
+         }
+     }
+ 
++    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
++        lastTouch.value = SystemClock.uptimeMillis()
++        return super.dispatchTouchEvent(ev)
++    }
++
+     override fun onResume() {
+         super.onResume()
+ 
+@@ -419,6 +433,29 @@
+             }
+ 
+             launch {
++                // Hide the controls of a playing video: drawing them over it costs frames
++                combine(
++                    viewModel.isPlaying,
++                    viewModel.fullscreenMode,
++                    viewModel.displayedMedia,
++                    lastTouch,
++                ) { isPlaying, fullscreenMode, displayedMedia, _ ->
++                    isPlaying && !fullscreenMode && displayedMedia?.mediaType == MediaType.VIDEO
++                }.collectLatest { hide ->
++                    if (hide) {
++                        delay(
++                            getSystemService(AccessibilityManager::class.java)
++                                .getRecommendedTimeoutMillis(
++                                    CONTROLS_TIMEOUT_MS,
++                                    AccessibilityManager.FLAG_CONTENT_CONTROLS
++                                ).toLong()
++                        )
++                        viewModel.enterFullscreenMode()
++                    }
++                }
++            }
++
++            launch {
+                 viewModel.fullscreenMode.collectLatest { fullscreenMode ->
+                     appBarLayout.fade(!fullscreenMode)
+                     bottomSheetLinearLayout.fade(!fullscreenMode)
+@@ -597,6 +634,8 @@
+     }
+ 
+     companion object {
++        private const val CONTROLS_TIMEOUT_MS = 3500
++
+         private val LOG_TAG = ViewActivity::class.simpleName!!
+ 
+         private val dateFormatter = SimpleDateFormat.getDateInstance()
+--- a/app/src/main/java/org/lineageos/glimpse/viewmodels/LocalPlayerViewModel.kt
++++ b/app/src/main/java/org/lineageos/glimpse/viewmodels/LocalPlayerViewModel.kt
+@@ -369,6 +369,13 @@
+         _fullscreenMode.value = _fullscreenMode.value.not()
+     }
+ 
++    /**
++     * Hide the controls.
++     */
++    fun enterFullscreenMode() {
++        _fullscreenMode.value = true
++    }
++
+     fun setCurrentVideoUri(uri: Uri) {
+         val startPositionMs = when (sharedPreferences.rememberVideoPlaybackPositionEnabled) {
+             true -> sharedPreferences.getVideoPlaybackPosition(uri)

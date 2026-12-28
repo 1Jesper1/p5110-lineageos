@@ -12,6 +12,8 @@ size() { blockdev --getsize64 "$1" 2>/dev/null || stat -Lc %s "$1"; }
 sum() { sha256sum | cut -c1-64; }
 val() { echo "$INFO" | grep "^$1=" | cut -d= -f2; }
 SAFE="Nothing was changed."
+# Sideload: every read goes over USB, slowly, and one break ends it. So read the system only once, piece by piece, and go on where the last try stopped.
+SIDE=${P5110_TEST_SIDE:-}; case "$ZIP" in /sideload/*) SIDE=1;; esac
 
 INFO=$(unzip -p "$ZIP" install.info) || die "cannot read the zip" "$SAFE"
 say "$(val name)"
@@ -45,9 +47,11 @@ ONLY=$(val only) # only=data: the small zip that just formats /data
 if [ -z "$KEEP" ] && [ "$ONLY" != data ]; then case "$(readlink -f "$ZIP")" in /data/*|/sdcard/*|/storage/emulated/*) die "/data must be formatted, but this zip is stored on it. Use a microSD card, or: 1. install the small format-data zip, 2. Reboot > Recovery, 3. copy this zip again and install it" "$SAFE";; esac; fi
 
 [ "$ONLY" = data ] && [ "$KEEP" ] && { say "/data already has the right format, nothing to do. $SAFE"; exit 0; }
-[ "$ONLY" ] || say "Checking the zip (about a minute)..."
+[ "$ONLY" ] || if [ "$SIDE" ]; then say "Sideload: this can take 20 to 40 minutes. Leave the cable alone."; say "If it stops: sideload the same zip again, it goes on where it stopped."; else say "Checking the zip (about a minute)..."; fi
 [ "$ONLY" ] || [ "$(unzip -p "$ZIP" boot_$M.img | sum)" = "$(val boot_sha_$M)" ] || die "boot image is damaged, copy the zip again" "$SAFE"
-[ "$ONLY" ] || [ "$(unzip -p "$ZIP" system.img | sum)" = "$(val system_sha)" ] || die "system image is damaged, copy the zip again" "$SAFE"
+PS=$(val piece_mb); PN=$(val pieces)
+if [ -z "$ONLY" ] && [ -z "$SIDE" ]; then i=0; while [ $i -lt $PN ]; do
+  [ "$(unzip -p "$ZIP" system_$i.img | sum)" = "$(val piece_sha_$i)" ] || die "system image is damaged (piece $i), copy the zip again" "$SAFE"; i=$((i+1)); done; fi
 mounted() { awk -v a="$(readlink -f "$1")" -v b="$1" '$1==a || $1==b {f=1} END {exit !f}' /proc/mounts; }
 free() { # device: unmount it everywhere, also mounts on top of each other
   for i in 1 2 3; do for m in $(awk -v a="$(readlink -f "$1")" -v b="$1" '$1==a || $1==b {print $2}' /proc/mounts); do umount "$m" 2>/dev/null; done; done
@@ -74,8 +78,27 @@ put() { # file partition size sha
   [ "$(head -c "$3" "$BY/$2" | sum)" = "$4" ]
 }
 AGAIN="Do not restart. Install the zip again, or restore your backup."
+[ -z "$SIDE" ] || AGAIN="Do not restart the tablet into Android. Sideload the same zip again: it goes on where it stopped. A microSD card also works."
+# what is on the partition now, piece $1 (all pieces but the last are full, so the size comes from install.info)
+have() { dd if="$BY/FACTORYFS" bs=1048576 skip=$(($1*PS)) count=$PS 2>/dev/null | head -c "$(val piece_size_$1)" | sum; }
+system() {
+  i=0; while [ $i -lt $PN ]; do
+    w=$(val piece_sha_$i)
+    if [ "$(have $i)" != "$w" ]; then
+      ok=; for t in 1 2 3; do unzip -p "$ZIP" system_$i.img > $TMP/piece.img 2>/dev/null; [ "$(sum < $TMP/piece.img)" = "$w" ] && { ok=1; break; }; done
+      [ "$ok" ] || { rm -f $TMP/piece.img; die "the transfer stopped at piece $((i+1)) of $PN" "$AGAIN"; }
+      dd if=$TMP/piece.img of="$BY/FACTORYFS" bs=1048576 seek=$((i*PS)) conv=notrunc 2>/dev/null; sync; rm -f $TMP/piece.img
+      echo 3 > /proc/sys/vm/drop_caches 2>/dev/null
+      [ "$(have $i)" = "$w" ] || return 1
+    fi
+    i=$((i+1)); echo "set_progress $(echo "$i $PN" | awk '{printf "%.2f", $1/$2*0.95}')" >> "$OUT"
+    [ $((i%5)) = 0 ] && say "System: $i of $PN"
+  done
+  echo 3 > /proc/sys/vm/drop_caches 2>/dev/null
+  [ "$(head -c "$(val system_size)" "$BY/FACTORYFS" | sum)" = "$(val system_sha)" ]
+}
 [ "$ONLY" ] || say "Writing the system..."
-[ "$ONLY" ] || put system.img FACTORYFS "$(val system_size)" "$(val system_sha)" || die "the system was not written correctly" "$AGAIN"
+[ "$ONLY" ] || system || die "the system was not written correctly" "$AGAIN"
 [ "$ONLY" ] || say "Writing the boot image..."
 [ "$ONLY" ] || put boot_$M.img KERNEL "$(val boot_size_$M)" "$(val boot_sha_$M)" || die "the boot image was not written correctly" "$AGAIN"
 if [ -z "$KEEP" ]; then

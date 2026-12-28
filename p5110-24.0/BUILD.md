@@ -20,10 +20,10 @@ pinned.xml fixes every project at the revision we used. `patches/BASES.txt` has 
 - Closed files: see `vendor/README.md`
 
 ## 3. Kernel and modules
-`kernel/samsung/p5110` holds the full source. `p5110_defconfig` is the kernel of the GT-P5110 and P5113 and of all modules, `tab2_defconfig` the kernel of the other models. How to build the kernel, the graphics modules and the video module: `p5110/README.md` in that tree.
+`kernel/samsung/p5110` holds the full source. `tab2_defconfig` is the kernel of all models (since beta 3), `p5110_defconfig` the one all modules are built with; both have the same symbol versions. How to build the kernel, the graphics modules and the video module: `p5110/README.md` in that tree.
 All modules must come from the same kernel build. They go in `modules-k3/` of the device tree (`pvrsrvkm.ko` and `dc_nohw.ko` too); built modules are not published.
 
 ## 4. System and installer
     source build/envsetup.sh && lunch lineage_espressowifi-cp2a-userdebug && m ramdisk systemimage
 
-Installer zip for all models (beta 2): `scripts/make-variants-all.sh <raw system.img>` makes the four boot images (`scripts/k612-variants-build.sh`), the zip (`scripts/mkzip-variant.py`) and checks both. The F2FS layouts come from `scripts/f2fs-data-image.sh`.
+Installer zip for all models (beta 3): `scripts/k612-beta3-build.sh kernel`, then `boot`, makes the four boot images; `scripts/make-variants-all.sh <raw system.img>` makes the zip (`scripts/mkzip-variant.py`) and checks both. The F2FS layouts come from `scripts/f2fs-data-image.sh`.

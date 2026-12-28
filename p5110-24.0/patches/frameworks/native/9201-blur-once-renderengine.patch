@@ -1,0 +1,153 @@
+--- a/libs/renderengine/skia/SkiaRenderEngine.cpp
++++ b/libs/renderengine/skia/SkiaRenderEngine.cpp
+@@ -51,6 +51,8 @@
+ #include <SkString.h>
+ #include <SkSurface.h>
+ #include <SkTileMode.h>
++#include <android-base/properties.h>
++#include <utils/Timers.h>
+ #include <android-base/stringprintf.h>
+ #include <android/ipcrenderbuffer/RenderBufferHelpers.h>
+ #include <common/FlagManager.h>
+@@ -367,7 +369,7 @@
+     std::lock_guard<std::mutex> lock(mRenderingMutex);
+ 
+     if (mBlurFilter) {
+-        delete mBlurFilter;
++        { mKeptBlur.image = nullptr; delete mBlurFilter; }
+     }
+ 
+     // Leftover textures may hold refs to backend-specific Skia contexts, which must be released
+@@ -971,7 +973,46 @@
+     SkCanvas* canvas = dstCanvas;
+     SkiaCapture::OffscreenState offscreenCaptureState;
+     const LayerSettings* blurCompositionLayer = nullptr;
+-    if (mBlurFilter) {
++    // P5110: see KeptBlur. Only for one plain blurred layer per frame, everything else as before.
++    static const uint32_t keepRadius = static_cast<uint32_t>(
++            std::max(0, base::GetIntProperty("debug.renderengine.keep_blur_radius", 0)));
++    const LayerSettings* keepLayer = nullptr;
++    size_t keepKey = 0;
++    bool useKept = false;
++    const nsecs_t keepNow = systemTime();
++    if (mBlurFilter && keepRadius > 0 && !isProtected()) {
++        int behind = 0;
++        size_t key = 17;
++        const auto mix = [&key](size_t v) { key = key * 31 + v; };
++        for (const auto& layer : layers) {
++            if (layerSamplesBehind(layer, ctModifiesAlpha)) {
++                behind++;
++                keepLayer = &layer;
++                keepKey = key;
++            }
++            // the layers below: another set of layers (a screenshot without a secure window, for
++            // example) must never get this picture
++            mix(std::hash<std::string>{}(layer.name));
++        }
++        if (behind != 1 || keepLayer->backgroundBlurRadius <= 0 ||
++            static_cast<uint32_t>(keepLayer->backgroundBlurRadius) > keepRadius ||
++            !keepLayer->blurRegions.empty() || keepLayer->postProcessEffect) {
++            keepLayer = nullptr;
++        } else {
++            key = keepKey;
++            const auto& b = keepLayer->geometry.boundaries;
++            for (float v : {b.left, b.top, b.right, b.bottom}) mix(std::hash<float>{}(v));
++            mix(std::hash<std::string>{}(keepLayer->name));
++            mix(static_cast<size_t>(dstSurface->width()));
++            mix(static_cast<size_t>(dstSurface->height()));
++            mix(static_cast<size_t>(display.orientation));
++            keepKey = key;
++            useKept = mKeptBlur.image && mKeptBlur.key == keepKey &&
++                    keepNow - mKeptBlur.used < ms2ns(300) && keepNow - mKeptBlur.made < ms2ns(3000);
++        }
++    }
++    if (!useKept) mKeptBlur.image = nullptr;
++    if (mBlurFilter && !useKept) {
+         bool requiresCompositionLayer = false;
+         bool hasBlur = false;
+         for (const auto& layer : layers) {
+@@ -1027,7 +1068,14 @@
+     if (kPrintLayerSettings) {
+         logSettings(display);
+     }
++    // a fully visible kept picture hides everything below it
++    bool skipBelow = useKept && mKeptBlur.covers &&
++            static_cast<uint32_t>(keepLayer->backgroundBlurRadius) >= keepRadius;
+     for (const auto& layer : layers) {
++        if (skipBelow) {
++            if (&layer != keepLayer) continue;
++            skipBelow = false;
++        }
+         SFTRACE_FORMAT("DrawLayer: %s", layer.name.c_str());
+ 
+         if (kPrintLayerSettings) {
+@@ -1113,7 +1161,18 @@
+             }
+ 
+             // TODO(b/182216890): Filter out empty layers earlier
+-            if (blurRect.width() > 0 && blurRect.height() > 0) {
++            const uint32_t keptDrawRadius =
++                    std::max(keepRadius, static_cast<uint32_t>(mBlurFilter->getMaxCrossFadeRadius()));
++            const float keptAlpha = keepRadius > 0
++                    ? std::min(1.0f, static_cast<float>(layer.backgroundBlurRadius) / keepRadius)
++                    : 1.0f;
++            if (useKept && &layer == keepLayer) {
++                SFTRACE_NAME("KeptBlur");
++                mBlurFilter->drawBlurRegion(canvas, bounds, keptDrawRadius,
++                                            layer.backgroundBlurScale, keptAlpha, blurRect,
++                                            mKeptBlur.image, nullptr);
++                mKeptBlur.used = keepNow;
++            } else if (blurRect.width() > 0 && blurRect.height() > 0) {
+                 // if multiple layers have blur, then we need to take a snapshot now because
+                 // only the lowest layer will have blurImage populated earlier
+                 if (!blurInput) {
+@@ -1145,12 +1204,26 @@
+                     // invocations have been made for a particular blurred SkImage.
+                     temporaryBlurredImage =
+                             mBlurFilter->generateTemporaryImage(context, display,
+-                                                                layer.backgroundBlurRadius,
++                                                                &layer == keepLayer
++                                                                        ? keepRadius
++                                                                        : layer.backgroundBlurRadius,
+                                                                 blurInput, blurRect);
+ 
+-                    mBlurFilter->drawBlurRegion(canvas, bounds, layer.backgroundBlurRadius,
+-                                                layer.backgroundBlurScale, 1.0f, blurRect,
+-                                                temporaryBlurredImage, blurInput);
++                    if (&layer == keepLayer) {
++                        // valid until the next generateTemporaryImage, which drops it first
++                        mKeptBlur = {temporaryBlurredImage, keepKey,
++                                     bounds.isRect() &&
++                                             blurRect.contains(SkRect::MakeIWH(dstSurface->width(),
++                                                                               dstSurface->height())),
++                                     keepNow, keepNow};
++                        mBlurFilter->drawBlurRegion(canvas, bounds, keptDrawRadius,
++                                                    layer.backgroundBlurScale, keptAlpha, blurRect,
++                                                    temporaryBlurredImage, blurInput);
++                    } else {
++                        mBlurFilter->drawBlurRegion(canvas, bounds, layer.backgroundBlurRadius,
++                                                    layer.backgroundBlurScale, 1.0f, blurRect,
++                                                    temporaryBlurredImage, blurInput);
++                    }
+                 }
+ 
+                 if (layer.blurRegions.size()) {
+--- a/libs/renderengine/skia/SkiaRenderEngine.h
++++ b/libs/renderengine/skia/SkiaRenderEngine.h
+@@ -248,6 +248,16 @@
+     sp<Fence> mLastDrawFence;
+     BlurFilter* mBlurFilter = nullptr;
+ 
++    // P5110: blur the background once, keep that picture and fade it in, instead of blurring every
++    // frame. On with debug.renderengine.keep_blur_radius > 0 (the radius to blur with).
++    struct KeptBlur {
++        sk_sp<SkImage> image;
++        size_t key = 0;
++        bool covers = false;
++        nsecs_t made = 0;
++        nsecs_t used = 0;
++    } mKeptBlur;
++
+     // Object to capture commands send to Skia.
+     std::unique_ptr<SkiaCapture> mCapture;
+ 

@@ -1,0 +1,12 @@
+--- a/quickstep/src/com/android/launcher3/taskbar/TaskbarNavButtonController.java
++++ b/quickstep/src/com/android/launcher3/taskbar/TaskbarNavButtonController.java
+@@ -290,7 +290,8 @@
+      */
+     public void onRecentsButtonLayoutChanged(Rect bounds) {
+         mSystemUiProxy.notifyRecentsButtonPositionChanged(bounds);
+-        if (cueBarAceMigration() && mControllers.cueBarController != null) {
++        if (cueBarAceMigration() && mControllers != null
++                && mControllers.cueBarController != null) {
+             mControllers.cueBarController.onRecentsButtonLayoutChanged(bounds);
+         }
+     }
